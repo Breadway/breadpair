@@ -33,8 +33,12 @@ const (
 	dhcpFirst  = "192.168.49.10"
 	dhcpLast   = "192.168.49.50"
 	listenChan = 6
-	frequency  = 2437
+	stationTry = 8 * time.Second
 )
+
+// frequencies are tried in order. The 5 GHz ones allow 80 MHz and need no
+// radar detection.
+var frequencies = []int{5180, 5745, 2437}
 
 // Group is the running P2P group owner.
 type Group struct {
@@ -106,6 +110,11 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 		}
 	}()
 
+	// Only a network that was in use is reconnected. Trying every saved one
+	// would delay the phone for nothing when the laptop is on ethernet.
+	if cfg.StationSSID == "" {
+		cfg.StationSSID = currentSSID(ctx, cfg.StationIface)
+	}
 	if err = takeInterface(ctx, cfg.StationIface); err != nil {
 		return nil, err
 	}
@@ -126,7 +135,9 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 
 	// The station is best effort. Ethernet may already be the default route,
 	// and a missing saved network must not block the phone session.
-	if st, stErr := connectStation(ctx, s, cfg); stErr != nil {
+	if cfg.StationSSID == "" {
+		fmt.Fprintln(os.Stderr, "phone: Wi-Fi was not connected, so only the direct link is started")
+	} else if st, stErr := connectStation(ctx, s, cfg); stErr != nil {
 		fmt.Fprintf(os.Stderr, "phone: station not reconnected: %v\n", stErr)
 		fmt.Fprintf(os.Stderr, "phone: the Wi-Fi Direct group will still come up; internet stays on the existing default route\n")
 	} else {
@@ -161,7 +172,7 @@ func Down(ctx context.Context, s *Session) error {
 		_, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", "p2p-dev-"+s.StationIface, "p2p_group_remove", s.Group.Iface)
 		note(err)
 	}
-	if s.DHCPPid > 0 {
+	if isProcess(s.DHCPPid, "dnsmasq") {
 		_, _ = executil.Sudo(ctx, "kill", fmt.Sprint(s.DHCPPid))
 	}
 	if s.UFWAdded && s.Group != nil {
@@ -170,7 +181,7 @@ func Down(ctx context.Context, s *Session) error {
 	if s.Station != nil && s.Station.Created && s.Station.Router != "" {
 		_, _ = executil.Sudo(ctx, "ip", "route", "del", "default", "via", s.Station.Router, "dev", s.StationIface)
 	}
-	if s.SupplicantPID > 0 {
+	if isProcess(s.SupplicantPID, "wpa_supplicant") {
 		_, _ = executil.Sudo(ctx, "kill", fmt.Sprint(s.SupplicantPID))
 		time.Sleep(300 * time.Millisecond)
 	}
@@ -184,6 +195,15 @@ func Down(ctx context.Context, s *Session) error {
 		return fmt.Errorf("%s", strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// isProcess guards against a saved pid that now belongs to something else.
+func isProcess(pid int, name string) bool {
+	if pid <= 0 {
+		return false
+	}
+	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	return err == nil && strings.TrimSpace(string(comm)) == name
 }
 
 func waitSocketGone(ctx context.Context, iface string, d time.Duration) {
@@ -241,12 +261,12 @@ device_name=breadpair
 device_type=1-0050F204-1
 config_methods=virtual_push_button keypad
 p2p_go_intent=15
+p2p_go_ht40=1
+p2p_go_vht=1
 country=AU
 p2p_listen_reg_class=81
 p2p_listen_channel=%d
-p2p_oper_reg_class=81
-p2p_oper_channel=%d
-`, ctrlDir, listenChan, listenChan)
+`, ctrlDir, listenChan)
 	return os.WriteFile(path, []byte(body), 0o600)
 }
 
@@ -343,7 +363,7 @@ func connectStation(ctx context.Context, s *Session, cfg Config) (*Station, erro
 	for i := range saved {
 		id := fmt.Sprint(i)
 		_, _ = cli(ctx, s.StationIface, "select_network", id)
-		if waitState(ctx, s.StationIface, "COMPLETED", 8*time.Second) {
+		if waitState(ctx, s.StationIface, "COMPLETED", stationTry) {
 			got, _ := cli(ctx, s.StationIface, "status")
 			if strings.Contains(got, "ssid="+saved[i].SSID+"\n") || strings.Contains(got, "ssid="+saved[i].SSID) {
 				connected = &saved[i]
@@ -381,7 +401,33 @@ func connectStation(ctx context.Context, s *Session, cfg Config) (*Station, erro
 	return st, nil
 }
 
+func currentSSID(ctx context.Context, iface string) string {
+	out, err := executil.Output(ctx, "iw", "dev", iface, "link")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if ssid, ok := strings.CutPrefix(strings.TrimSpace(line), "SSID: "); ok {
+			return ssid
+		}
+	}
+	return ""
+}
+
 func startGroup(ctx context.Context, s *Session) (*Group, error) {
+	var last error
+	for _, f := range frequencies {
+		g, err := startGroupOn(ctx, s, f)
+		if err == nil {
+			return g, nil
+		}
+		last = fmt.Errorf("%d MHz: %w", f, err)
+		fmt.Fprintf(os.Stderr, "phone: %v\n", last)
+	}
+	return nil, last
+}
+
+func startGroupOn(ctx context.Context, s *Session, frequency int) (*Group, error) {
 	dev := "p2p-dev-" + s.StationIface
 	if err := waitCtrl(ctx, dev); err != nil {
 		return nil, fmt.Errorf("p2p device interface: %w", err)

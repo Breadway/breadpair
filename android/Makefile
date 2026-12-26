@@ -25,7 +25,7 @@ gen/dev/breadway/breadpair/R.java: AndroidManifest.xml $(RES)
 	mkdir -p gen
 	$(AAPT2) compile --dir res -o compiled.zip
 	$(AAPT2) link -I $(PLATFORM) --manifest AndroidManifest.xml \
-		--java gen -o linked.apk --min-sdk-version 30 --target-sdk-version 35 \
+		--java gen -o linked.apk --min-sdk-version 33 --target-sdk-version 35 \
 		compiled.zip
 	rm -f compiled.zip
 
@@ -37,7 +37,7 @@ classes: gen/dev/breadway/breadpair/R.java $(SRC)
 dex/classes.dex: classes
 	mkdir -p dex
 	find classes -name '*.class' > classes.list
-	$(D8) --min-api 30 --output dex @classes.list
+	$(D8) --min-api 33 --lib $(PLATFORM) --output dex @classes.list
 	touch dex/classes.dex
 
 dex: dex/classes.dex
@@ -45,7 +45,7 @@ dex: dex/classes.dex
 unsigned.apk: dex/classes.dex gen/dev/breadway/breadpair/R.java $(RES) AndroidManifest.xml
 	$(AAPT2) compile --dir res -o compiled.zip
 	$(AAPT2) link -I $(PLATFORM) --manifest AndroidManifest.xml \
-		-o unsigned.apk --min-sdk-version 30 --target-sdk-version 35 compiled.zip
+		-o unsigned.apk --min-sdk-version 33 --target-sdk-version 35 compiled.zip
 	cd dex && zip -q -j ../unsigned.apk classes.dex
 	rm -f compiled.zip
 

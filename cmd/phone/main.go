@@ -1,5 +1,5 @@
-// Command phone brings up a Wi-Fi Direct session to the breadpair companion
-// and mirrors its screen with scrcpy.
+// Command phone links the laptop to the breadpair companion: notifications and
+// events over Bluetooth, and scrcpy over Wi-Fi Direct.
 package main
 
 import (
@@ -10,7 +10,10 @@ import (
 	"os/signal"
 	"syscall"
 
+	"breadway.dev/breadpair/internal/daemon"
+	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/session"
+	"breadway.dev/breadpair/internal/state"
 	"breadway.dev/breadpair/internal/wifi"
 )
 
@@ -30,6 +33,14 @@ func main() {
 		err = down(ctx, os.Args[2:])
 	case "status":
 		err = session.Status(ctx)
+	case "daemon":
+		err = runDaemon(ctx)
+	case "pair":
+		err = pair(ctx)
+	case "prepare":
+		if err = pairing.Prepare(ctx); err == nil {
+			fmt.Println("ready; adb listens on port 5555 on every network until the phone restarts")
+		}
 	case "dhcp4":
 		// Hidden: `phone dhcp4 <iface>` is re-execed as root by the station
 		// setup, because the DHCP client port is privileged.
@@ -56,11 +67,8 @@ func up(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.StringVar(&opt.Iface, "iface", opt.Iface, "station interface")
 	fs.StringVar(&opt.StationSSID, "ssid", "", "saved Wi-Fi network to reconnect (default: first that associates)")
-	fs.BoolVar(&opt.SkipBLE, "skip-ble", false, "skip Bluetooth discovery and just bring the group up")
 	fs.BoolVar(&opt.NoScrcpy, "no-scrcpy", false, "connect adb but do not launch scrcpy")
-	fs.StringVar(&opt.Wake, "wake", "", "host:port of the companion on Tailscale, skips BLE")
-	fs.StringVar(&opt.Adapter, "adapter", opt.Adapter, "Bluetooth adapter")
-	fs.DurationVar(&opt.BLETimeout, "ble-timeout", opt.BLETimeout, "how long to scan for the companion")
+	fs.DurationVar(&opt.LinkTimeout, "link-timeout", opt.LinkTimeout, "how long to wait for the phone over Bluetooth")
 	fs.DurationVar(&opt.JoinTimeout, "join-timeout", opt.JoinTimeout, "how long to wait for the phone to take a DHCP lease")
 	fs.DurationVar(&opt.ADBTimeout, "adb-timeout", opt.ADBTimeout, "how long to wait for adb")
 	fs.SetOutput(os.Stderr)
@@ -80,27 +88,49 @@ func down(ctx context.Context, args []string) error {
 	return session.Down(ctx, iface)
 }
 
+const adapter = "hci0"
+
+func runDaemon(ctx context.Context) error {
+	dir, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	key, err := pairing.Key(dir)
+	if err != nil {
+		return err
+	}
+	return daemon.Run(ctx, adapter, key)
+}
+
+func pair(ctx context.Context) error {
+	dir, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	if err := pairing.Pair(ctx, dir, adapter); err != nil {
+		return err
+	}
+	fmt.Println("paired; restart 'phone daemon' so it uses the new key")
+	return nil
+}
+
 func usage() {
-	fmt.Fprintf(os.Stderr, `phone - Wi-Fi Direct mirror of the breadpair companion
+	fmt.Fprint(os.Stderr, `phone - control the paired phone over Bluetooth and Wi-Fi Direct
 
 usage:
-  phone up [flags]     find the phone, start the group, connect adb, launch scrcpy
-  phone down           stop scrcpy, remove the group, give Wi-Fi back to NetworkManager
-  phone status         show the live session
+  phone up [flags]     find the phone, start the direct link, open scrcpy
+  phone down           close scrcpy and the direct link, give Wi-Fi back
+  phone status         show the phone and the live session
+  phone daemon         hold the Bluetooth link, notifications and bread events
+  phone pair           share the link key over USB, once
+  phone prepare        over USB, after each phone restart: allow adb over the network
 
 up flags:
-  -iface wlan0         station interface
-  -ssid NAME           reconnect this saved network (default: first that associates)
-  -skip-ble            do not scan for the companion first
-  -wake HOST:PORT      send the credentials over Tailscale instead of BLE
+  -iface wlan0         Wi-Fi interface
+  -ssid NAME           saved network to reconnect (default: the one in use)
   -no-scrcpy           stop after adb is connected
-  -adapter hci0        Bluetooth adapter
-  -ble-timeout 25s
-  -join-timeout 90s
-  -adb-timeout 40s
-
-The normal Wi-Fi connection is reconnected on the same supplicant that runs the
-group, so internet stays up. State and the group passphrase live in
-~/.local/state/breadpair, mode 600.
+  -link-timeout 30s
+  -join-timeout 45s
+  -adb-timeout 15s
 `)
 }
