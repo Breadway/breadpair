@@ -100,7 +100,7 @@ func Up(ctx context.Context, opt Options) (err error) {
 	if _, err := daemon.Ask(daemon.Request{Message: &join}); err != nil {
 		return err
 	}
-	ip, _, err := wifi.WaitForLease(ctx, dir, opt.JoinTimeout)
+	ip, _, err := wifi.WaitForLease(ctx, dir, ws.Group.Iface, opt.JoinTimeout)
 	if err != nil {
 		return err
 	}

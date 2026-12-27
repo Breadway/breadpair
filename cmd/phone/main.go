@@ -75,7 +75,7 @@ func up(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return session.Up(ctx, opt)
+	return locked(func() error { return session.Up(ctx, opt) })
 }
 
 func down(ctx context.Context, args []string) error {
@@ -85,7 +85,20 @@ func down(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return session.Down(ctx, iface)
+	return locked(func() error { return session.Down(ctx, iface) })
+}
+
+func locked(fn func() error) error {
+	dir, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	release, err := state.Lock(dir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return fn()
 }
 
 const adapter = "hci0"

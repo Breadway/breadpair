@@ -27,7 +27,9 @@ import (
 )
 
 const (
-	ctrlDir    = "/run/wpa_supplicant"
+	// Not /run/wpa_supplicant: NetworkManager's supplicant can leave a dead
+	// socket there, and wpa_cli waits ten seconds for one to answer.
+	ctrlDir    = "/run/breadpair"
 	groupNet   = "192.168.49.0/24"
 	groupIP    = "192.168.49.1/24"
 	dhcpFirst  = "192.168.49.10"
@@ -119,11 +121,8 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 		return nil, err
 	}
 	s.OwnedWLAN = true
-	// NetworkManager keeps the control socket and the DHCP client port for a
-	// moment after it reports the interface unmanaged. Starting earlier makes
-	// wpa_supplicant refuse the socket, and the DHCP client fail with
-	// "address already in use".
-	waitSocketGone(ctx, cfg.StationIface, 8*time.Second)
+	// NetworkManager keeps the DHCP client port for a moment after it reports
+	// the interface unmanaged.
 	waitPortFree(ctx, 68, 8*time.Second)
 
 	if err = writeConf(s.ConfPath); err != nil {
@@ -206,24 +205,6 @@ func isProcess(pid int, name string) bool {
 	return err == nil && strings.TrimSpace(string(comm)) == name
 }
 
-func waitSocketGone(ctx context.Context, iface string, d time.Duration) {
-	path := filepath.Join(ctrlDir, iface)
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return
-		}
-		// A socket whose supplicant is gone answers nothing. Remove it so the
-		// new one can bind.
-		if _, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", iface, "ping"); err != nil {
-			_, _ = executil.Sudo(ctx, "rm", "-f", path)
-			return
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	_, _ = executil.Sudo(ctx, "rm", "-f", path)
-}
-
 func waitPortFree(ctx context.Context, port int, d time.Duration) {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
@@ -271,7 +252,10 @@ p2p_listen_channel=%d
 }
 
 func startSupplicant(ctx context.Context, s *Session) error {
-	_ = os.Remove(filepath.Join(ctrlDir, s.StationIface))
+	// Sockets left by a crash would be taken for the new group.
+	if _, err := executil.Sudo(ctx, "rm", "-rf", ctrlDir); err != nil {
+		return err
+	}
 	if _, err := executil.Sudo(ctx, "mkdir", "-p", ctrlDir); err != nil {
 		return err
 	}
@@ -542,12 +526,15 @@ log-dhcp
 
 // WaitForLease polls the dnsmasq lease file until a client appears. The file
 // is owned by nobody, so it is read through sudo.
-func WaitForLease(ctx context.Context, stateDir string, timeout time.Duration) (net.IP, net.HardwareAddr, error) {
+func WaitForLease(ctx context.Context, stateDir, iface string, timeout time.Duration) (net.IP, net.HardwareAddr, error) {
 	path := filepath.Join(stateDir, "dnsmasq.leases")
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
+		}
+		if _, err := net.InterfaceByName(iface); err != nil {
+			return nil, nil, fmt.Errorf("the direct link was closed while the phone was joining; did 'phone down' run?")
 		}
 		ip, mac, err := newestLease(ctx, path)
 		if err == nil {
