@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -133,9 +134,65 @@ func mirror(dir string, st state.Session) error {
 	if err := state.Save(dir, st); err != nil {
 		return err
 	}
+	if err := watch(pid); err != nil {
+		return err
+	}
 	bread.Emit("control.started", struct{}{})
 	fmt.Println("scrcpy is running")
 	return nil
+}
+
+// watch starts a process that ends the session when the window closes, so that
+// Wi-Fi never stays taken.
+func watch(pid int) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(self, "watch", strconv.Itoa(pid))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// Watch is that process.
+func Watch(ctx context.Context, pid int) error {
+	for isScrcpy(pid) {
+		time.Sleep(300 * time.Millisecond)
+	}
+	dir, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	release, err := state.Lock(dir)
+	if err != nil {
+		return nil // `phone down` closed the window and is doing this.
+	}
+	defer release()
+	st, err := state.Load(dir)
+	if err != nil || st.ScrcpyPID != pid {
+		return nil
+	}
+	return Down(ctx, st.StationIface)
+}
+
+// Recover clears up a session that a crash or a restart left behind.
+func Recover(ctx context.Context) error {
+	dir, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	release, err := state.Lock(dir)
+	if err != nil {
+		return nil
+	}
+	defer release()
+	if st, err := state.Load(dir); err != nil || alive(st) {
+		return nil
+	}
+	return Down(ctx, "wlan0")
 }
 
 // Down tears the session down. With no session file it still tries to return

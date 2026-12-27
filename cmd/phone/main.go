@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"breadway.dev/breadpair/internal/daemon"
@@ -41,6 +42,17 @@ func main() {
 		if err = pairing.Prepare(ctx); err == nil {
 			fmt.Println("ready; adb listens on port 5555 on every network until the phone restarts")
 		}
+	case "watch":
+		// Hidden: started by `phone up` to clean up after the window closes.
+		var pid int
+		if len(os.Args) == 3 {
+			pid, _ = strconv.Atoi(os.Args[2])
+		}
+		if pid <= 0 {
+			err = fmt.Errorf("usage: phone watch <pid>")
+			break
+		}
+		err = session.Watch(context.Background(), pid)
 	case "dhcp4":
 		// Hidden: `phone dhcp4 <iface>` is re-execed as root by the station
 		// setup, because the DHCP client port is privileged.
@@ -111,6 +123,9 @@ func runDaemon(ctx context.Context) error {
 	key, err := pairing.Key(dir)
 	if err != nil {
 		return err
+	}
+	if err := session.Recover(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "phone: clean up the last session: %v\n", err)
 	}
 	return daemon.Run(ctx, adapter, key)
 }

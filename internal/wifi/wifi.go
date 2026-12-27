@@ -112,6 +112,10 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 		}
 	}()
 
+	// Taking the card while it is still connecting would lose that network.
+	if err = waitSettled(ctx, cfg.StationIface, 25*time.Second); err != nil {
+		return nil, err
+	}
 	// Only a network that was in use is reconnected. Trying every saved one
 	// would delay the phone for nothing when the laptop is on ethernet.
 	if cfg.StationSSID == "" {
@@ -136,7 +140,10 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 	// and a missing saved network must not block the phone session.
 	if cfg.StationSSID == "" {
 		fmt.Fprintln(os.Stderr, "phone: Wi-Fi was not connected, so only the direct link is started")
-	} else if st, stErr := connectStation(ctx, s, cfg); stErr != nil {
+	} else if st, stErr := connectStation(ctx, s, cfg); stErr != nil && !cfg.HadDefaultRoute {
+		err = fmt.Errorf("could not stay on %q, which is the only way online: %w", cfg.StationSSID, stErr)
+		return nil, err
+	} else if stErr != nil {
 		fmt.Fprintf(os.Stderr, "phone: station not reconnected: %v\n", stErr)
 		fmt.Fprintf(os.Stderr, "phone: the Wi-Fi Direct group will still come up; internet stays on the existing default route\n")
 	} else {
@@ -167,7 +174,12 @@ func Down(ctx context.Context, s *Session) error {
 		}
 	}
 
-	if s.Group != nil && s.Group.Iface != "" {
+	// After a reboot NetworkManager has the card again, and clearing its
+	// address would cut a working connection.
+	ours := deviceState(ctx, s.StationIface) == "unmanaged"
+	running := isProcess(s.SupplicantPID, "wpa_supplicant")
+
+	if running && s.Group != nil && s.Group.Iface != "" {
 		_, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", "p2p-dev-"+s.StationIface, "p2p_group_remove", s.Group.Iface)
 		note(err)
 	}
@@ -177,14 +189,16 @@ func Down(ctx context.Context, s *Session) error {
 	if s.UFWAdded && s.Group != nil {
 		_, _ = executil.Sudo(ctx, "ufw", "delete", "allow", "in", "on", s.Group.Iface)
 	}
-	if s.Station != nil && s.Station.Created && s.Station.Router != "" {
+	if ours && s.Station != nil && s.Station.Created && s.Station.Router != "" {
 		_, _ = executil.Sudo(ctx, "ip", "route", "del", "default", "via", s.Station.Router, "dev", s.StationIface)
 	}
-	if isProcess(s.SupplicantPID, "wpa_supplicant") {
+	if running {
 		_, _ = executil.Sudo(ctx, "kill", fmt.Sprint(s.SupplicantPID))
 		time.Sleep(300 * time.Millisecond)
 	}
-	_, _ = executil.Sudo(ctx, "ip", "addr", "flush", "dev", s.StationIface)
+	if ours {
+		_, _ = executil.Sudo(ctx, "ip", "addr", "flush", "dev", s.StationIface)
+	}
 	if s.OwnedWLAN {
 		if _, err := executil.Sudo(ctx, "nmcli", "device", "set", s.StationIface, "managed", "yes"); err != nil {
 			note(fmt.Errorf("hand %s back to NetworkManager: %w", s.StationIface, err))
@@ -192,6 +206,37 @@ func Down(ctx context.Context, s *Session) error {
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func deviceState(ctx context.Context, iface string) string {
+	out, err := executil.Output(ctx, "nmcli", "-t", "-f", "DEVICE,STATE", "device", "status")
+	if err != nil {
+		return ""
+	}
+	return stateOf(out, iface)
+}
+
+func stateOf(devices, iface string) string {
+	for _, line := range strings.Split(devices, "\n") {
+		if state, ok := strings.CutPrefix(line, iface+":"); ok {
+			return state
+		}
+	}
+	return ""
+}
+
+func waitSettled(ctx context.Context, iface string, d time.Duration) error {
+	for deadline := time.Now().Add(d); strings.HasPrefix(deviceState(ctx, iface), "connecting"); {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s is still connecting to a network; try again once it has", iface)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
 	}
 	return nil
 }
