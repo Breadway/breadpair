@@ -1,6 +1,6 @@
-// Package daemon holds the Bluetooth link to the phone. It mirrors
-// notifications, publishes bread.phone.* events, and lets the `phone` commands
-// send messages over a local socket.
+// Package daemon holds the Bluetooth link to the phone. It publishes
+// bread.phone.* events, obeys bread.command.phone.*, and lets the `phone`
+// commands send messages over a local socket.
 package daemon
 
 import (
@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -60,16 +61,27 @@ type peer struct {
 	proven  bool
 }
 
+type event struct {
+	name string
+	data any
+}
+
+// maxHeld is how many recent notifications can still be shown on request.
+const maxHeld = 200
+
 type daemon struct {
 	ctx     context.Context
 	key     []byte
 	radio   *ble.Peripheral
 	desktop *notify.Desktop
 	advert  chan struct{}
+	events  chan event
 
 	mu     sync.Mutex
 	peer   *peer
 	status Status
+	held   map[string]Message
+	order  []string
 }
 
 // Socket is where Ask reaches the daemon.
@@ -89,7 +101,10 @@ func Run(ctx context.Context, adapter string, key []byte) error {
 		c.Close()
 		return errors.New("phone daemon is already running")
 	}
-	d := &daemon{ctx: ctx, key: key, advert: make(chan struct{}, 1)}
+	d := &daemon{
+		ctx: ctx, key: key, held: map[string]Message{},
+		advert: make(chan struct{}, 1), events: make(chan event, 256),
+	}
 	desktop, err := notify.New(func(k string) { d.send(Message{T: "dismiss", Key: k}) })
 	if err != nil {
 		log.Printf("notifications are off: %v", err)
@@ -130,6 +145,8 @@ func Run(ctx context.Context, adapter string, key []byte) error {
 		return err
 	}
 	go d.serve(l)
+	go d.publish()
+	go bread.Commands(ctx, d.command)
 
 	d.readvertise()
 	log.Print("waiting for the phone")
@@ -147,6 +164,73 @@ func Run(ctx context.Context, adapter string, key []byte) error {
 			log.Print(err)
 		}
 	}
+}
+
+// publish keeps events in the order they happened.
+func (d *daemon) publish() {
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case e := <-d.events:
+			bread.Emit(e.name, e.data)
+		}
+	}
+}
+
+func (d *daemon) emit(name string, data any) {
+	select {
+	case d.events <- event{name, data}:
+	default:
+		log.Printf("event %s dropped: breadd is not keeping up", name)
+	}
+}
+
+// command handles bread.command.phone.<verb>. Nothing from the phone reaches
+// the desktop unless a module asks for it with show.
+func (d *daemon) command(verb string, data json.RawMessage) {
+	if verb != "show" && verb != "dismiss" {
+		return
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(data, &in)
+	d.mu.Lock()
+	m, ok := d.held[in.ID]
+	d.mu.Unlock()
+	var err error
+	switch {
+	case !ok:
+		err = errors.New("no notification with that id")
+	case verb == "dismiss":
+		err = d.send(Message{T: "dismiss", Key: m.Key})
+	case d.desktop == nil:
+		err = errors.New("no session bus")
+	default:
+		err = d.desktop.Show(m.Key, m.App, m.Title, m.Text, m.Quiet)
+	}
+	if err != nil {
+		d.emit(verb+".failed", map[string]any{"id": in.ID, "error": err.Error()})
+		return
+	}
+	d.emit(verb+".done", map[string]any{"id": in.ID})
+}
+
+func (d *daemon) hold(m Message) {
+	if _, ok := d.held[m.Key]; !ok {
+		d.order = append(d.order, m.Key)
+	}
+	d.held[m.Key] = m
+	if len(d.order) > maxHeld {
+		delete(d.held, d.order[0])
+		d.order = d.order[1:]
+	}
+}
+
+func (d *daemon) forget(key string) {
+	delete(d.held, key)
+	d.order = slices.DeleteFunc(d.order, func(k string) bool { return k == key })
 }
 
 func (d *daemon) readvertise() {
@@ -206,7 +290,7 @@ func (d *daemon) Chunk(device string, mtu int, data []byte) error {
 		p.proven = true
 		d.status.Connected = true
 		log.Print("phone connected")
-		go bread.Emit("connected", struct{}{})
+		d.emit("connected", struct{}{})
 		d.readvertise()
 	}
 	d.handle(m)
@@ -217,18 +301,18 @@ func (d *daemon) handle(m Message) {
 	switch m.T {
 	case "battery":
 		d.status.Level, d.status.Charging = m.Level, m.Charging
-		go bread.Emit("battery", map[string]any{"level": m.Level, "charging": m.Charging})
+		d.emit("battery", map[string]any{"level": m.Level, "charging": m.Charging})
 	case "joined":
 		log.Printf("direct link: %s", m.Result)
 	case "notification":
-		// The text stays off the event bus and out of the log.
-		go bread.Emit("notification", map[string]any{"app": m.App, "package": m.Package})
-		if d.desktop != nil {
-			if err := d.desktop.Show(m.Key, m.App, m.Title, m.Text, m.Quiet); err != nil {
-				log.Printf("show notification: %v", err)
-			}
-		}
+		d.hold(m)
+		d.emit("notification", map[string]any{
+			"id": m.Key, "app": m.App, "package": m.Package,
+			"title": m.Title, "text": m.Text, "quiet": m.Quiet,
+		})
 	case "notification-removed":
+		d.forget(m.Key)
+		d.emit("notification.removed", map[string]any{"id": m.Key})
 		if d.desktop != nil {
 			d.desktop.Remove(m.Key)
 		}
@@ -252,7 +336,7 @@ func (d *daemon) lost(device, why string) {
 	go d.radio.Disconnect(device)
 	log.Printf("phone %s", why)
 	if p.proven {
-		go bread.Emit("disconnected", struct{}{})
+		d.emit("disconnected", struct{}{})
 	}
 	d.readvertise()
 }
