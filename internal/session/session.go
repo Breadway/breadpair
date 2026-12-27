@@ -157,6 +157,16 @@ func watch(pid int) error {
 	return cmd.Process.Release()
 }
 
+// Live reports whether a session is up.
+func Live() bool {
+	dir, err := state.Dir()
+	if err != nil {
+		return false
+	}
+	st, err := state.Load(dir)
+	return err == nil && alive(st)
+}
+
 // Watch is that process.
 func Watch(ctx context.Context, pid int) error {
 	for isScrcpy(pid) {
@@ -349,6 +359,10 @@ func startScrcpy(dir, serial string) (int, error) {
 	defer out.Close()
 	cmd := exec.Command("scrcpy", "--stay-awake", "--turn-screen-off", "--window-title=Phone", "--serial", serial)
 	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Env = os.Environ()
+	if os.Getenv("SDL_VIDEO_DRIVER") == "" {
+		cmd.Env = append(cmd.Env, "SDL_VIDEO_DRIVER=wayland,x11")
+	}
 	// Its own session, so it outlives the terminal that ran `phone up`.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

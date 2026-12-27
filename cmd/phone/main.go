@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"syscall"
@@ -32,6 +33,16 @@ func main() {
 		err = up(ctx, os.Args[2:])
 	case "down":
 		err = down(ctx, os.Args[2:])
+	case "toggle":
+		if session.Live() {
+			err = down(ctx, nil)
+		} else {
+			err = up(ctx, nil)
+		}
+		if err != nil {
+			// A key has no terminal to show the error in.
+			_ = exec.Command("notify-send", "--app-name=Phone", "Phone", err.Error()).Run()
+		}
 	case "status":
 		err = session.Status(ctx)
 	case "daemon":
@@ -148,6 +159,7 @@ func usage() {
 usage:
   phone up [flags]     find the phone, start the direct link, open scrcpy
   phone down           close scrcpy and the direct link, give Wi-Fi back
+  phone toggle         up or down, for a key
   phone status         show the phone and the live session
   phone daemon         hold the Bluetooth link, notifications and bread events
   phone pair           share the link key over USB, once
