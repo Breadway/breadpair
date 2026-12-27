@@ -445,7 +445,7 @@ func currentSSID(ctx context.Context, iface string) string {
 
 func startGroup(ctx context.Context, s *Session) (*Group, error) {
 	var last error
-	for _, f := range frequencies {
+	for _, f := range groupFrequencies(stationFrequency(ctx, s)) {
 		g, err := startGroupOn(ctx, s, f)
 		if err == nil {
 			return g, nil
@@ -454,6 +454,40 @@ func startGroup(ctx context.Context, s *Session) (*Group, error) {
 		fmt.Fprintf(os.Stderr, "phone: %v\n", last)
 	}
 	return nil, last
+}
+
+// groupFrequencies puts the station's own channel first. The card has one
+// radio, and the phone does not join a group on another channel while the
+// station keeps it busy.
+func groupFrequencies(station int) []int {
+	if station == 0 {
+		return frequencies
+	}
+	out := []int{station}
+	for _, f := range frequencies {
+		if f != station {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func stationFrequency(ctx context.Context, s *Session) int {
+	if s.Station == nil {
+		return 0
+	}
+	status, err := cli(ctx, s.StationIface, "status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(status, "\n") {
+		if v, ok := strings.CutPrefix(line, "freq="); ok {
+			var f int
+			fmt.Sscanf(v, "%d", &f)
+			return f
+		}
+	}
+	return 0
 }
 
 func startGroupOn(ctx context.Context, s *Session, frequency int) (*Group, error) {
