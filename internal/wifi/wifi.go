@@ -510,6 +510,11 @@ log-dhcp
 	pidFile := filepath.Join(runDir, "dnsmasq.pid")
 	leaseFile := filepath.Join(runDir, "dnsmasq.leases")
 	logFile := filepath.Join(runDir, "dnsmasq.log")
+	// The phone's address changes with every group, so an old lease would be
+	// taken for this one.
+	if _, err := executil.Sudo(ctx, "rm", "-f", leaseFile); err != nil {
+		return err
+	}
 	// dnsmasq drops to nobody and has to create both files itself.
 	if _, err := executil.Sudo(ctx, "touch", leaseFile, logFile); err != nil {
 		return err
@@ -526,10 +531,11 @@ log-dhcp
 		fmt.Sscanf(strings.TrimSpace(raw.Stdout), "%d", &s.DHCPPid)
 	}
 	// ufw drops the subnet otherwise. The rule is removed on the way down.
-	if _, err := executil.Run(ctx, "ufw", "status"); err == nil {
-		if _, err := executil.Sudo(ctx, "ufw", "allow", "in", "on", g.Iface, "comment", "breadpair"); err == nil {
-			s.UFWAdded = true
+	if executil.Look("ufw") == nil {
+		if _, err := executil.Sudo(ctx, "ufw", "allow", "in", "on", g.Iface, "comment", "breadpair"); err != nil {
+			return fmt.Errorf("open the firewall for %s: %w", g.Iface, err)
 		}
+		s.UFWAdded = true
 	}
 	return nil
 }
