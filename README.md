@@ -31,10 +31,12 @@ phone setup          install, pair and prepare
 1. `phone daemon` (a user service) advertises the link over Bluetooth LE at a
    100 ms interval. The phone's companion waits for the paired laptop, which
    works while the phone's screen is off.
-2. `phone up` asks the phone to join a Wi-Fi Direct group, preferring 5 GHz
-   (5180 or 5745 MHz, or the same channel as the current station, falling back
-   to 2.4 GHz). The phone gets a DHCP lease from the laptop.
-3. `adb` connects over that link and `scrcpy` opens the panel.
+2. `phone up` starts a Wi-Fi Direct group and asks the phone to join it. The
+   group uses the current Wi-Fi network's channel if it can, then 5180 MHz,
+   5745 MHz and 2.4 GHz in that order, so a laptop on 5 GHz Wi-Fi gets a 5 GHz
+   link. The phone gets a DHCP lease from the laptop.
+3. `adb` connects over that link, the phone is unlocked if a PIN is saved, and
+   `scrcpy` shows the screen.
 
 The phone keeps its normal internet. The laptop's own Wi-Fi is taken over for
 the session and handed back on `phone down`, rejoining the same network it was
@@ -45,7 +47,11 @@ opening and closing.
 
 Packages on BOS/Arch: `wpa_supplicant`, `dnsmasq`, `bluez`, `bluez-utils`,
 `iw`, `android-tools`, `scrcpy`, `libsecret`, `libnotify`, `zenity`, `ufw`,
-`go`, `ufw`.
+`go`.
+
+To build the panel and the companion app you also need `cargo`, `meson`,
+`ninja`, `pkgconf`, a JDK, `zip`, and an Android SDK with platform 35 and
+build-tools 35.0.0 under `~/Android` (override with `SDK=` and `BUILD_TOOLS=`).
 
 ```
 go build -o phone ./cmd/phone
@@ -57,9 +63,11 @@ and prints the one `sudo install` command for `/etc/sudoers.d/breadpair` (from
 `dist/sudoers.d-breadpair`, adjusted to the phone binary path) if needed.
 
 The panel uses a patched `scrcpy` so the Slint loading screen and the video
-share one window. Build it once from a scrcpy 5.1 source checkout:
+share one window. Build it once from a scrcpy 5.1 source checkout. The source
+version must match the installed `scrcpy` package, whose server it uses.
 
 ```
+cargo fetch --locked --manifest-path panel/Cargo.toml
 panel/build.sh /path/to/scrcpy-5.1
 ```
 
@@ -78,8 +86,24 @@ After the phone restarts, plug it in and run `phone prepare` once. That makes
 `adb` listen on port 5555 until the next restart. Unknown computers still need
 approval on the phone.
 
-The notification popup policy lives in `~/.config/bread/modules/phone-notifications.lua`.
-The breadbar widget example is `examples/phone-widget.lua`.
+### Key and window placement
+
+`phone setup` does not add the key or place the window. Bind a key to
+`~/.local/bin/phone toggle` in Hyprland. For the side panel, add this to
+`~/.config/knead/rules.json`:
+
+```
+{"app": "breadpair-phone", "side": "right", "size": [1080, 2392]}
+```
+
+The size is the phone's screen resolution.
+
+### Bread modules
+
+Copy the examples into `~/.config/bread/modules/` and run `bread reload`:
+`examples/phone-notifications.lua` chooses which apps pop up (edit its package
+list), and `examples/phone-widget.lua` adds the breadbar widget. All events and
+commands are listed in [EVENTS.md](EVENTS.md).
 
 ## Commands
 
@@ -103,6 +127,10 @@ phone prepare        over USB, after each phone restart
   link works but is slower than on ethernet.
 - On a DFS 5 GHz channel (as `NCC` was), the laptop can join the Wi-Fi but
   cannot start a group there; it falls back to another channel.
+- Notifications posted or removed while Bluetooth is disconnected are not
+  synced afterwards.
+- Ongoing notifications, which normally include incoming calls, and silent ones
+  are not sent to the laptop.
 - Wireless debugging does not start by itself after a phone restart.
 - Notification replies need `zenity` on the laptop. Sensitive notifications such
   as some one-time codes may be hidden by Android until the phone is unlocked.
@@ -123,6 +151,10 @@ internal/unlock           PIN unlock through the lock screen
 internal/pairing          USB pairing and adb prepare
 internal/setup            phone setup and doctor
 internal/panel            the single-window loader and patched scrcpy launch
+internal/state            session file and lock
+internal/bread            events to and commands from breadd
+internal/dhcp4, nm        DHCP client and NetworkManager queries
+internal/executil         running commands, with and without sudo
 panel/                    Slint loading screen, C glue and scrcpy patch
 android                   companion app, built with aapt2 and d8
 examples/                 bread Lua modules
