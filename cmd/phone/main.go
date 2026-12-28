@@ -10,12 +10,14 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"breadway.dev/breadpair/internal/daemon"
 	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/session"
 	"breadway.dev/breadpair/internal/state"
+	"breadway.dev/breadpair/internal/unlock"
 	"breadway.dev/breadpair/internal/wifi"
 )
 
@@ -49,6 +51,8 @@ func main() {
 		err = runDaemon(ctx)
 	case "pair":
 		err = pair(ctx)
+	case "pin":
+		err = pin(ctx, os.Args[2:])
 	case "prepare":
 		if err = pairing.Prepare(ctx); err == nil {
 			fmt.Println("ready; adb listens on port 5555 on every network until the phone restarts")
@@ -153,6 +157,28 @@ func pair(ctx context.Context) error {
 	return nil
 }
 
+func pin(ctx context.Context, args []string) error {
+	if len(args) == 1 && args[0] == "forget" {
+		unlock.Forget(ctx)
+		fmt.Println("the PIN is no longer saved")
+		return nil
+	}
+	if len(args) != 0 {
+		return fmt.Errorf("usage: phone pin [forget]")
+	}
+	cmd := exec.CommandContext(ctx, "systemd-ask-password", "Phone PIN:")
+	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("read the PIN: %w", err)
+	}
+	if err := unlock.Save(ctx, strings.TrimSpace(string(out))); err != nil {
+		return err
+	}
+	fmt.Println("saved in the keyring; phone up now unlocks the phone, and phone down locks it")
+	return nil
+}
+
 func usage() {
 	fmt.Fprint(os.Stderr, `phone - control the paired phone over Bluetooth and Wi-Fi Direct
 
@@ -163,6 +189,7 @@ usage:
   phone status         show the phone and the live session
   phone daemon         hold the Bluetooth link, notifications and bread events
   phone pair           share the link key over USB, once
+  phone pin [forget]   save the PIN, so that phone up unlocks the phone
   phone prepare        over USB, after each phone restart: allow adb over the network
 
 up flags:

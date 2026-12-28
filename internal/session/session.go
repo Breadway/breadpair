@@ -19,6 +19,7 @@ import (
 	"breadway.dev/breadpair/internal/nm"
 	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/state"
+	"breadway.dev/breadpair/internal/unlock"
 	"breadway.dev/breadpair/internal/wifi"
 )
 
@@ -126,7 +127,23 @@ func Up(ctx context.Context, opt Options) (err error) {
 }
 
 func mirror(dir string, st state.Session) error {
-	pid, err := startScrcpy(dir, st.ADBSerial)
+	// Unlock before scrcpy starts. scrcpy with --turn-screen-off exits as
+	// soon as the phone is woken and unlocked, so a phone with a saved PIN
+	// keeps its screen on instead, held awake while the window is open.
+	uctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	unlocked, err := unlock.Phone(uctx, st.ADBSerial)
+	cancel()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "phone: %v\n", err)
+		_ = exec.Command("notify-send", "--app-name=Phone", "Phone", err.Error()).Run()
+	}
+	if unlocked {
+		st.Unlocked = true
+		if err := state.Save(dir, st); err != nil {
+			return err
+		}
+	}
+	pid, err := startScrcpy(dir, st.ADBSerial, unlock.Saved(context.Background()))
 	if err != nil {
 		return fmt.Errorf("scrcpy: %w", err)
 	}
@@ -220,6 +237,9 @@ func Down(ctx context.Context, iface string) error {
 	}
 	if st.ScrcpyPID > 0 && isScrcpy(st.ScrcpyPID) {
 		_ = syscall.Kill(st.ScrcpyPID, syscall.SIGTERM)
+	}
+	if st.Unlocked {
+		unlock.Lock(ctx, st.ADBSerial)
 	}
 	_, _ = daemon.Ask(daemon.Request{Message: &daemon.Message{T: "leave"}})
 	if st.ScrcpyPID > 0 {
@@ -351,13 +371,19 @@ func adbConnect(ctx context.Context, serial string, timeout time.Duration) error
 	return fmt.Errorf("adb connect %s: %w", serial, last)
 }
 
-func startScrcpy(dir, serial string) (int, error) {
+func startScrcpy(dir, serial string, keepOn bool) (int, error) {
 	out, err := os.OpenFile(filepath.Join(dir, "scrcpy.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, err
 	}
 	defer out.Close()
-	cmd := exec.Command("scrcpy", "--stay-awake", "--turn-screen-off", "--window-title=Phone", "--serial", serial)
+	args := []string{"--stay-awake", "--window-title=Phone", "--serial", serial}
+	if keepOn {
+		args = append(args, "--keep-active")
+	} else {
+		args = append(args, "--turn-screen-off")
+	}
+	cmd := exec.Command("scrcpy", args...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Env = os.Environ()
 	if os.Getenv("SDL_VIDEO_DRIVER") == "" {
