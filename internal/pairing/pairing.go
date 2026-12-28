@@ -50,7 +50,7 @@ func Key(dir string) ([]byte, error) {
 
 // Pair makes a new key, gives it to the companion over USB, and saves it.
 func Pair(ctx context.Context, dir, adapter string) error {
-	serial, err := usb(ctx)
+	serial, err := USB(ctx)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func Pair(ctx context.Context, dir, adapter string) error {
 
 // Prepare makes adbd listen on ADBPort until the phone restarts.
 func Prepare(ctx context.Context) error {
-	serial, err := usb(ctx)
+	serial, err := USB(ctx)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,8 @@ func Prepare(ctx context.Context) error {
 	return err
 }
 
-func usb(ctx context.Context) (string, error) {
+// USB returns the one phone connected by cable.
+func USB(ctx context.Context) (string, error) {
 	out, err := executil.Output(ctx, "adb", "devices", "-l")
 	if err != nil {
 		return "", err

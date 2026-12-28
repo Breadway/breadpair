@@ -202,6 +202,13 @@ func Down(ctx context.Context, s *Session) error {
 	if s.OwnedWLAN {
 		if _, err := executil.Sudo(ctx, "nmcli", "device", "set", s.StationIface, "managed", "yes"); err != nil {
 			note(fmt.Errorf("hand %s back to NetworkManager: %w", s.StationIface, err))
+		} else if s.Station != nil && s.Station.SSID != "" {
+			// Go back to the same network, not whichever one NetworkManager
+			// happens to choose first.
+			_, err := executil.Sudo(ctx, "nmcli", "--wait", "15", "connection", "up", s.Station.SSID, "ifname", s.StationIface)
+			if err != nil {
+				note(fmt.Errorf("reconnect %q: %w", s.Station.SSID, err))
+			}
 		}
 	}
 	if len(problems) > 0 {

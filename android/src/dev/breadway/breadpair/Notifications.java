@@ -1,11 +1,16 @@
 package dev.breadway.breadpair;
 
 import android.app.Notification;
+import android.app.PendingIntent;
+import android.app.RemoteInput;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -38,6 +43,23 @@ public class Notifications extends NotificationListenerService {
         if (text == null) text = x.getCharSequence(Notification.EXTRA_TEXT);
         String title = cut(x.getCharSequence(Notification.EXTRA_TITLE));
         if (title.isEmpty() && cut(text).isEmpty()) return;
+        JSONArray list = new JSONArray();
+        Notification.Action[] acts = n.actions;
+        if (acts != null) {
+            for (int i = 0; i < acts.length; i++) {
+                Notification.Action a = acts[i];
+                if (a.actionIntent == null || a.title == null || a.title.length() == 0) continue;
+                RemoteInput[] inputs = a.getRemoteInputs();
+                try {
+                    list.put(new JSONObject()
+                            .put("i", i)
+                            .put("title", a.title.toString())
+                            .put("reply", inputs != null && inputs.length > 0));
+                } catch (JSONException e) {
+                    throw new AssertionError(e);
+                }
+            }
+        }
         try {
             CompanionService.post(new JSONObject()
                     .put("t", "notification")
@@ -46,10 +68,58 @@ public class Notifications extends NotificationListenerService {
                     .put("app", label(sbn.getPackageName()))
                     .put("title", title)
                     .put("text", cut(text))
-                    .put("quiet", (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0));
+                    .put("quiet", (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+                    .put("hasOpen", n.contentIntent != null)
+                    .put("actions", list));
         } catch (JSONException e) {
             throw new AssertionError(e);
         }
+    }
+
+    /** Sends the notification's own tap intent, so the phone opens it as if tapped. */
+    static void open(String key) {
+        Notifications n = live;
+        if (n == null) return;
+        StatusBarNotification sbn = n.find(key);
+        if (sbn == null || sbn.getNotification().contentIntent == null) return;
+        try {
+            sbn.getNotification().contentIntent.send();
+        } catch (PendingIntent.CanceledException e) {
+            Log.w(CompanionService.TAG, "notification open was cancelled");
+        }
+    }
+
+    /** Presses one of the notification's action buttons, with reply text if it takes one. */
+    static void action(String key, int index, String reply) {
+        Notifications n = live;
+        if (n == null) return;
+        StatusBarNotification sbn = n.find(key);
+        if (sbn == null) return;
+        Notification.Action[] acts = sbn.getNotification().actions;
+        if (acts == null || index < 0 || index >= acts.length) return;
+        Notification.Action a = acts[index];
+        if (a.actionIntent == null) return;
+        try {
+            Intent intent = new Intent();
+            RemoteInput[] inputs = a.getRemoteInputs();
+            if (inputs != null && inputs.length > 0) {
+                Bundle results = new Bundle();
+                results.putCharSequence(inputs[0].getResultKey(), reply == null ? "" : reply);
+                RemoteInput.addResultsToIntent(inputs, intent, results);
+            }
+            a.actionIntent.send(n, 0, intent);
+        } catch (PendingIntent.CanceledException e) {
+            Log.w(CompanionService.TAG, "notification action was cancelled");
+        }
+    }
+
+    private StatusBarNotification find(String key) {
+        StatusBarNotification[] all = getActiveNotifications();
+        if (all == null) return null;
+        for (StatusBarNotification sbn : all) {
+            if (sbn.getKey().equals(key)) return sbn;
+        }
+        return null;
     }
 
     @Override

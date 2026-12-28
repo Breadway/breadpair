@@ -16,6 +16,7 @@ import (
 	"breadway.dev/breadpair/internal/daemon"
 	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/session"
+	"breadway.dev/breadpair/internal/setup"
 	"breadway.dev/breadpair/internal/state"
 	"breadway.dev/breadpair/internal/unlock"
 	"breadway.dev/breadpair/internal/wifi"
@@ -47,6 +48,10 @@ func main() {
 		}
 	case "status":
 		err = session.Status(ctx)
+	case "setup":
+		err = setup.Setup(ctx, adapter)
+	case "doctor":
+		err = setup.Doctor(ctx)
 	case "daemon":
 		err = runDaemon(ctx)
 	case "pair":
@@ -190,6 +195,8 @@ usage:
   phone daemon         hold the Bluetooth link, notifications and bread events
   phone pair           share the link key over USB, once
   phone pin [forget]   save the PIN, so that phone up unlocks the phone
+  phone setup          install the service and pair a phone on USB
+  phone doctor         check what is missing or broken
   phone prepare        over USB, after each phone restart: allow adb over the network
 
 up flags:

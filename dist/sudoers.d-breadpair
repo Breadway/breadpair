@@ -11,4 +11,4 @@ breadway ALL=(root) NOPASSWD: /usr/bin/wpa_supplicant, /usr/bin/wpa_cli, /usr/bi
 # The DHCP helper is the phone binary re-execed as root, because the client
 # port is privileged and NetworkManager already holds it. The argument is
 # fixed so this cannot run arbitrary phone subcommands.
-breadway ALL=(root) NOPASSWD: /usr/local/bin/phone dhcp4 wlan0, /home/breadway/Projects/breadpair/phone dhcp4 wlan0
+breadway ALL=(root) NOPASSWD: /usr/local/bin/phone dhcp4 wlan0, /home/breadway/.local/bin/phone dhcp4 wlan0

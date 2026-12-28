@@ -337,8 +337,8 @@ func fromState(st state.Session) *wifi.Session {
 	if st.GroupIface != "" {
 		ws.Group = &wifi.Group{Iface: st.GroupIface, SSID: st.SSID, Passphrase: st.Passphrase, Frequency: st.Frequency, MAC: st.GroupMAC}
 	}
-	if st.StationRoute {
-		ws.Station = &wifi.Station{SSID: st.StationSSID, IP: st.StationIP, Router: st.StationRouter, Metric: st.StationMetric, Created: true}
+	if st.StationSSID != "" {
+		ws.Station = &wifi.Station{SSID: st.StationSSID, IP: st.StationIP, Router: st.StationRouter, Metric: st.StationMetric, Created: st.StationRoute}
 	}
 	return ws
 }
@@ -388,6 +388,17 @@ func startScrcpy(dir, serial string, keepOn bool) (int, error) {
 	cmd.Env = os.Environ()
 	if os.Getenv("SDL_VIDEO_DRIVER") == "" {
 		cmd.Env = append(cmd.Env, "SDL_VIDEO_DRIVER=wayland,x11")
+	}
+	if os.Getenv("SDL_APP_ID") == "" {
+		cmd.Env = append(cmd.Env, "SDL_APP_ID=breadpair-phone", "SDL_APP_NAME=Phone")
+	}
+	if os.Getenv("SCRCPY_ICON_DIR") == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir := filepath.Join(home, ".local/share/breadpair/icons")
+			if _, err := os.Stat(filepath.Join(dir, "scrcpy.png")); err == nil {
+				cmd.Env = append(cmd.Env, "SCRCPY_ICON_DIR="+dir)
+			}
+		}
 	}
 	// Its own session, so it outlives the terminal that ran `phone up`.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -11,8 +11,11 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,18 +27,29 @@ import (
 
 // Message is what crosses the link. T names it; the other fields depend on it.
 type Message struct {
-	T          string `json:"t"`
-	SSID       string `json:"ssid,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
-	Result     string `json:"result,omitempty"`
-	Level      int    `json:"level,omitempty"`
-	Charging   bool   `json:"charging,omitempty"`
-	Key        string `json:"key,omitempty"`
-	Package    string `json:"package,omitempty"`
-	App        string `json:"app,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Quiet      bool   `json:"quiet,omitempty"`
+	T          string   `json:"t"`
+	SSID       string   `json:"ssid,omitempty"`
+	Passphrase string   `json:"passphrase,omitempty"`
+	Result     string   `json:"result,omitempty"`
+	Level      int      `json:"level,omitempty"`
+	Charging   bool     `json:"charging,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Package    string   `json:"package,omitempty"`
+	App        string   `json:"app,omitempty"`
+	Title      string   `json:"title,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	Quiet      bool     `json:"quiet,omitempty"`
+	HasOpen    bool     `json:"hasOpen,omitempty"`
+	Actions    []Action `json:"actions,omitempty"`
+	Index      int      `json:"index,omitempty"`
+	Reply      string   `json:"reply,omitempty"`
+}
+
+// Action is a notification button on the phone.
+type Action struct {
+	Index int    `json:"i"`
+	Title string `json:"title"`
+	Reply bool   `json:"reply"`
 }
 
 // Status is the reply to every request on the local socket.
@@ -105,7 +119,7 @@ func Run(ctx context.Context, adapter string, key []byte) error {
 		ctx: ctx, key: key, held: map[string]Message{},
 		advert: make(chan struct{}, 1), events: make(chan event, 256),
 	}
-	desktop, err := notify.New(func(k string) { d.send(Message{T: "dismiss", Key: k}) })
+	desktop, err := notify.New(d.notifyAction)
 	if err != nil {
 		log.Printf("notifications are off: %v", err)
 	}
@@ -189,6 +203,22 @@ func (d *daemon) emit(name string, data any) {
 // command handles bread.command.phone.<verb>. Nothing from the phone reaches
 // the desktop unless a module asks for it with show.
 func (d *daemon) command(verb string, data json.RawMessage) {
+	switch verb {
+	case "status":
+		d.mu.Lock()
+		s := d.status
+		d.mu.Unlock()
+		if s.Connected {
+			d.emit("connected", struct{}{})
+			d.emit("battery", map[string]any{"level": s.Level, "charging": s.Charging})
+		} else {
+			d.emit("disconnected", struct{}{})
+		}
+		return
+	case "toggle":
+		go d.runSelf("toggle")
+		return
+	}
 	if verb != "show" && verb != "dismiss" {
 		return
 	}
@@ -208,13 +238,91 @@ func (d *daemon) command(verb string, data json.RawMessage) {
 	case d.desktop == nil:
 		err = errors.New("no session bus")
 	default:
-		err = d.desktop.Show(m.Key, m.App, m.Title, m.Text, m.Quiet)
+		var actions []notify.Action
+		for _, a := range m.Actions {
+			actions = append(actions, notify.Action{Index: a.Index, Title: a.Title, Reply: a.Reply})
+		}
+		err = d.desktop.Show(m.Key, m.App, m.Title, m.Text, m.Quiet, m.HasOpen, actions)
 	}
 	if err != nil {
 		d.emit(verb+".failed", map[string]any{"id": in.ID, "error": err.Error()})
 		return
 	}
 	d.emit(verb+".done", map[string]any{"id": in.ID})
+}
+
+// notifyAction runs on the session bus goroutine. Work that may take time
+// or talk to the phone goes on another goroutine.
+func (d *daemon) notifyAction(key, action string) {
+	if action == "dismiss" {
+		_ = d.send(Message{T: "dismiss", Key: key})
+		return
+	}
+	d.mu.Lock()
+	m, ok := d.held[key]
+	d.mu.Unlock()
+	if action == "default" {
+		_ = d.send(Message{T: "open", Key: key})
+		go d.runSelf("up")
+		return
+	}
+	if !ok || !strings.HasPrefix(action, "a") {
+		return
+	}
+	idx, err := strconv.Atoi(strings.TrimPrefix(action, "a"))
+	if err != nil {
+		return
+	}
+	for _, a := range m.Actions {
+		if a.Index != idx {
+			continue
+		}
+		if a.Reply {
+			go func() {
+				if text := d.promptReply(m); text != "" {
+					_ = d.send(Message{T: "action", Key: key, Index: idx, Reply: text})
+				}
+			}()
+		} else {
+			_ = d.send(Message{T: "action", Key: key, Index: idx})
+		}
+		return
+	}
+}
+
+// promptReply asks for a reply on the laptop. An empty answer means cancelled.
+func (d *daemon) promptReply(m Message) string {
+	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "zenity", "--entry",
+		"--title=Reply to "+m.App, "--text="+m.Title, "--width=460").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// runSelf runs another phone subcommand without holding up the caller.
+func (d *daemon) runSelf(args ...string) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	dir, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	logPath := filepath.Join(dir, ".local/state/breadpair", "command.log")
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s phone %s\n", time.Now().Format(time.RFC3339), strings.Join(args, " "))
+	cmd := exec.Command(exe, args...)
+	cmd.Stdout, cmd.Stderr = f, f
+	_ = cmd.Run()
 }
 
 func (d *daemon) hold(m Message) {
@@ -309,6 +417,7 @@ func (d *daemon) handle(m Message) {
 		d.emit("notification", map[string]any{
 			"id": m.Key, "app": m.App, "package": m.Package,
 			"title": m.Title, "text": m.Text, "quiet": m.Quiet,
+			"canOpen": m.HasOpen, "actions": m.Actions,
 		})
 	case "notification-removed":
 		d.forget(m.Key)

@@ -11,7 +11,7 @@ func TestNotificationIsOnlyAnEvent(t *testing.T) {
 	d.handle(Message{T: "notification", Key: "k", App: "Chat", Package: "c", Title: "Sam", Text: "hi", Quiet: true})
 	e := <-d.events
 	raw, _ := json.Marshal(e.data)
-	const want = `{"app":"Chat","id":"k","package":"c","quiet":true,"text":"hi","title":"Sam"}`
+	const want = `{"actions":null,"app":"Chat","canOpen":false,"id":"k","package":"c","quiet":true,"text":"hi","title":"Sam"}`
 	if e.name != "notification" || string(raw) != want {
 		t.Fatalf("%s %s", e.name, raw)
 	}

@@ -145,6 +145,8 @@ public class CompanionService extends Service implements LaptopLink.Listener {
             case "join" -> join(m.optString("ssid"), m.optString("passphrase"));
             case "leave" -> leave();
             case "dismiss" -> Notifications.dismiss(m.optString("key"));
+            case "open" -> Notifications.open(m.optString("key"));
+            case "action" -> Notifications.action(m.optString("key"), m.optInt("index", -1), m.optString("reply"));
             default -> { }
         }
     }
