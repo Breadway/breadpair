@@ -1,0 +1,83 @@
+export component Loading inherits Rectangle {
+    in-out property <string> status: "Starting...";
+    in-out property <float> phase: 0.0;
+    in-out property <float> fade: 1.0;
+    background: #0b1114;
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        padding: 36px;
+        spacing: 20px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 68px;
+                height: 108px;
+                border-radius: 16px;
+                border-width: 3px;
+                border-color: #6ab8e7;
+                background: #101a20;
+                Rectangle {
+                    x: 10px;
+                    y: 16px;
+                    width: parent.width - 20px;
+                    height: parent.height - 42px;
+                    border-radius: 8px;
+                    background: #162932;
+                }
+                Rectangle {
+                    x: parent.width / 2 - 13px;
+                    y: parent.height - 18px;
+                    width: 26px;
+                    height: 5px;
+                    border-radius: 3px;
+                    background: #6ab8e7;
+                }
+            }
+        }
+        Text {
+            width: 100%;
+            text: "Phone";
+            color: #e9eff2;
+            font-size: 25px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            width: 100%;
+            text: root.status;
+            color: #9fb3bd;
+            font-size: 15px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            min-height: 42px;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 260px;
+                height: 5px;
+                border-radius: 3px;
+                background: #1b2b33;
+                Rectangle {
+                    width: 64px;
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: #6ab8e7;
+                    x: (parent.width - self.width) * root.phase;
+                    opacity: root.fade;
+                }
+            }
+        }
+        Text {
+            width: 100%;
+            text: "Breadpair";
+            color: #4d6270;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+    }
+}

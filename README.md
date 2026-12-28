@@ -12,9 +12,11 @@ phone setup          install, pair and prepare
 
 ## What it does
 
-- **Phone panel**: a full-height strip on the right, on every workspace, with
-  `scrcpy` mirrored inside it. Other windows move over for it and back when it
-  closes. Closing the panel locks the phone if `phone up` unlocked it.
+- **Phone panel**: a full-height strip on the right, on every workspace. It
+  opens immediately with a Slint status screen, then the same window shows the
+  live `scrcpy` video once the phone is connected. Other windows move over for
+  it and back when it closes. Closing the panel locks the phone if `phone up`
+  unlocked it.
 - **Notifications**: phone notifications become `bread.phone.notification`
   events. A Lua module chooses which apps pop up on the desktop. Tapping a
   popup opens that notification's app on the phone and raises the phone panel.
@@ -52,6 +54,15 @@ phone setup
 `phone setup` installs `~/.local/bin/phone`, the icon, and the user service,
 and prints the one `sudo install` command for `/etc/sudoers.d/breadpair` (from
 `dist/sudoers.d-breadpair`, adjusted to the phone binary path) if needed.
+
+The panel uses a patched `scrcpy` so the Slint loading screen and the video
+share one window. Build it once from a scrcpy 5.1 source checkout:
+
+```
+panel/build.sh /path/to/scrcpy-5.1
+```
+
+This installs `~/.local/lib/breadpair/scrcpy` and `libbreadpair_panel.so`.
 
 Phone setup, once:
 1. `make -C android && adb install -r android/breadpair-companion.apk`.
@@ -110,6 +121,8 @@ internal/link             encrypted messages (AES-GCM, shared with Link.java)
 internal/unlock           PIN unlock through the lock screen
 internal/pairing          USB pairing and adb prepare
 internal/setup            phone setup and doctor
+internal/panel            the single-window loader and patched scrcpy launch
+panel/                    Slint loading screen, C glue and scrcpy patch
 android                   companion app, built with aapt2 and d8
 examples/                 bread Lua modules
 dist/                     user service and sudoers drop-in

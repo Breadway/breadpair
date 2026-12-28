@@ -190,6 +190,11 @@ func Doctor(ctx context.Context) error {
 	} else {
 		fmt.Println("note  phone daemon is running, but the phone is not connected")
 	}
+	home, _ := os.UserHomeDir()
+	lib := filepath.Join(home, ".local/lib/breadpair")
+	_, scErr := os.Stat(filepath.Join(lib, "scrcpy"))
+	_, libErr := os.Stat(filepath.Join(lib, "libbreadpair_panel.so"))
+	pass(scErr == nil && libErr == nil, "patched scrcpy and Slint panel installed", "run panel/build.sh /path/to/scrcpy-5.1")
 	if out, err := executil.Output(ctx, "adb", "devices", "-l"); err == nil && strings.Contains(out, " usb:") {
 		if _, err := executil.Output(ctx, "adb", "shell", "pm", "path", "dev.breadway.breadpair"); err == nil {
 			fmt.Println("ok    companion app installed on the USB phone")
