@@ -43,7 +43,7 @@ index a3826ff..19b0a29 100644
          goto end;
      }
 diff --git a/app/src/screen.c b/app/src/screen.c
-index e2fa9d2..2485c05 100644
+index e2fa9d2..8dfcf00 100644
 --- a/app/src/screen.c
 +++ b/app/src/screen.c
 @@ -1,4 +1,5 @@
@@ -75,9 +75,14 @@ index e2fa9d2..2485c05 100644
      if (!screen->window) {
          LOGE("Could not create window: %s", SDL_GetError());
          goto error_destroy_fps_counter;
-@@ -633,7 +639,8 @@ sc_screen_init(struct sc_screen *screen,
+@@ -631,9 +637,12 @@ sc_screen_init(struct sc_screen *screen,
+         .width = width,
+         .height = height,
      };
-     sc_screen_set_window_size(screen, size);
+-    sc_screen_set_window_size(screen, size);
++    if (!bp_panel_window()) {
++        sc_screen_set_window_size(screen, size);
++    }
  
 -    screen->renderer = SDL_CreateRenderer(screen->window, NULL);
 +    screen->renderer = bp_panel_renderer() ? (SDL_Renderer *)bp_panel_renderer()
@@ -85,7 +90,7 @@ index e2fa9d2..2485c05 100644
      if (!screen->renderer) {
          LOGE("Could not create renderer: %s", SDL_GetError());
          goto error_destroy_window;
-@@ -813,6 +820,11 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
+@@ -813,6 +822,11 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
          sc_screen_track_resize(screen, window_size);
      }
  
@@ -97,7 +102,7 @@ index e2fa9d2..2485c05 100644
      assert(is_windowed(screen));
      set_aspect_ratio(screen, screen->content_size);
      sc_screen_set_window_size(screen, window_size);
-@@ -1014,6 +1026,7 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize) {
+@@ -1014,6 +1028,7 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize) {
          sc_screen_update_content_rect(screen);
      }
  
@@ -105,7 +110,7 @@ index e2fa9d2..2485c05 100644
      bool ok = sc_texture_prepare(&screen->tex, frame);
      if (!ok) {
          return false;
-@@ -1237,7 +1250,7 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+@@ -1237,7 +1252,7 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
                  sc_mouse_capture_set_active(&screen->mc, true);
              }
  
