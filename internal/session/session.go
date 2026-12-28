@@ -19,6 +19,7 @@ import (
 	"breadway.dev/breadpair/internal/nm"
 	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/state"
+	"breadway.dev/breadpair/internal/statuswin"
 	"breadway.dev/breadpair/internal/unlock"
 	"breadway.dev/breadpair/internal/wifi"
 )
@@ -49,13 +50,22 @@ func Up(ctx context.Context, opt Options) (err error) {
 	if err != nil {
 		return err
 	}
+	var sw *statuswin.Window
 	if existing, err := state.Load(dir); err == nil {
 		if alive(existing) {
 			if opt.NoScrcpy || running(existing.ScrcpyPID) == "running" || existing.ADBSerial == "" {
 				fmt.Printf("already up: group %s on %s\n", existing.SSID, existing.GroupIface)
 				return nil
 			}
-			return mirror(dir, existing)
+			sw = statuswin.Start("Opening the phone screen...")
+			defer func() {
+				if err != nil {
+					sw.Fail(err)
+				} else {
+					sw.Close()
+				}
+			}()
+			return mirror(dir, existing, sw)
 		}
 		if err := Down(ctx, opt.Iface); err != nil {
 			return err
@@ -66,10 +76,19 @@ func Up(ctx context.Context, opt Options) (err error) {
 			return err
 		}
 	}
+	sw = statuswin.Start("Finding your phone...")
+	defer func() {
+		if err != nil {
+			sw.Fail(err)
+		} else {
+			sw.Close()
+		}
+	}()
 
 	if err := daemon.WaitConnected(ctx, opt.LinkTimeout); err != nil {
 		return err
 	}
+	sw.Update("Phone found over Bluetooth. Starting the direct link...")
 	fmt.Println("phone found over Bluetooth")
 
 	route, _ := nm.DefaultRouteDev(ctx)
@@ -93,6 +112,7 @@ func Up(ctx context.Context, opt Options) (err error) {
 		}
 	}()
 	fmt.Printf("direct link %s on %d MHz\n", ws.Group.SSID, ws.Group.Frequency)
+	sw.Update("Direct link ready. Waiting for the phone to join...")
 
 	// Bluetooth can blink while the radio changes channel.
 	if err := daemon.WaitConnected(ctx, opt.LinkTimeout); err != nil {
@@ -102,6 +122,7 @@ func Up(ctx context.Context, opt Options) (err error) {
 	if _, err := daemon.Ask(daemon.Request{Message: &join}); err != nil {
 		return err
 	}
+	sw.Update("Waiting for the phone to join the direct link...")
 	ip, _, err := wifi.WaitForLease(ctx, dir, ws.Group.Iface, opt.JoinTimeout)
 	if err != nil {
 		return err
@@ -112,6 +133,7 @@ func Up(ctx context.Context, opt Options) (err error) {
 	fmt.Printf("phone joined at %s\n", ip)
 	st.PhoneIP = ip.String()
 
+	sw.Update("Phone joined. Connecting control...")
 	serial := net.JoinHostPort(st.PhoneIP, pairing.ADBPort)
 	if err := adbConnect(ctx, serial, opt.ADBTimeout); err != nil {
 		return fmt.Errorf("%w\nphone: after a phone restart, plug it in and run 'phone prepare'", err)
@@ -123,13 +145,14 @@ func Up(ctx context.Context, opt Options) (err error) {
 	if opt.NoScrcpy {
 		return nil
 	}
-	return mirror(dir, st)
+	return mirror(dir, st, sw)
 }
 
-func mirror(dir string, st state.Session) error {
+func mirror(dir string, st state.Session, sw *statuswin.Window) error {
 	// Unlock before scrcpy starts. scrcpy with --turn-screen-off exits as
 	// soon as the phone is woken and unlocked, so a phone with a saved PIN
 	// keeps its screen on instead, held awake while the window is open.
+	sw.Update("Unlocking your phone...")
 	uctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	unlocked, err := unlock.Phone(uctx, st.ADBSerial)
 	cancel()
@@ -143,6 +166,9 @@ func mirror(dir string, st state.Session) error {
 			return err
 		}
 	}
+	sw.Update("Opening the phone screen...")
+	// Let the status window go before scrcpy's window appears in the same strip.
+	sw.Close()
 	pid, err := startScrcpy(dir, st.ADBSerial, unlock.Saved(context.Background()))
 	if err != nil {
 		return fmt.Errorf("scrcpy: %w", err)
