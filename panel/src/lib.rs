@@ -47,10 +47,8 @@ struct View {
 #[unsafe(no_mangle)]
 pub extern "C" fn bp_panel_new() -> c_int {
     let first = VIEW.with(|v| v.borrow().is_none());
-    if first {
-        if slint::platform::set_platform(Box::new(Shared)).is_err() {
-            return 0;
-        }
+    if first && slint::platform::set_platform(Box::new(Shared)).is_err() {
+        return 0;
     }
     let made = Loading::new();
     let Ok(ui) = made else { return 0 };
@@ -73,20 +71,44 @@ pub extern "C" fn bp_panel_free() {
     VIEW.with(|v| v.borrow_mut().take());
 }
 
+/// Applies one "verb argument" line from the fifo.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn bp_panel_set_status(text: *const c_char) {
-    if text.is_null() {
+pub unsafe extern "C" fn bp_panel_command(line: *const c_char) {
+    if line.is_null() {
         return;
     }
-    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else {
+    let Ok(line) = unsafe { CStr::from_ptr(line) }.to_str() else {
         return;
     };
-    let text: slint::SharedString = text.into();
+    let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
     VIEW.with(|v| {
-        if let Some(view) = v.borrow().as_ref() {
-            view.ui.set_status(text);
+        let slot = v.borrow();
+        let Some(view) = slot.as_ref() else { return };
+        match verb {
+            "status" => view.ui.set_status(arg.into()),
+            "error" => view.ui.set_error(arg.into()),
+            "step" => {
+                if let Ok(n) = arg.parse() {
+                    view.ui.set_step(n);
+                }
+            }
+            "theme" => {
+                let mut colors = arg.split(' ').filter_map(color);
+                if let (Some(bg), Some(fg), Some(accent)) = (colors.next(), colors.next(), colors.next()) {
+                    view.ui.set_bg(bg);
+                    view.ui.set_fg(fg);
+                    view.ui.set_accent(accent);
+                }
+            }
+            _ => {}
         }
     });
+}
+
+fn color(hex: &str) -> Option<slint::Color> {
+    let hex = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    Some(slint::Color::from_rgb_u8((n >> 16) as u8, (n >> 8) as u8, n as u8))
 }
 
 /// Renders the loading view at width x height into RGBA bytes. Returns 1 if
@@ -101,32 +123,10 @@ pub unsafe extern "C" fn bp_panel_render(width: u32, height: u32, out: *mut u8) 
         let Some(view) = slot.as_mut() else {
             return 0;
         };
-        let t = view.started.elapsed().as_secs_f32();
-        // Pulsing bar with an eased back and forth, plus a slow breath.
-        let cycle = (t * 0.42).fract();
-        let phase = if cycle < 0.5 { cycle * 2.0 } else { (1.0 - cycle) * 2.0 };
-        let phase = phase * phase * (3.0 - 2.0 * phase);
-        let fade = 0.65 + 0.35 * (t * 2.2).sin().abs();
-        view.ui.set_phase(phase);
-        view.ui.set_fade(fade);
+        view.ui.set_time(view.started.elapsed().as_secs_f32());
         view.window.set_size(slint::PhysicalSize::new(width, height));
         view.window.request_redraw();
-        let mut rendered = false;
-        view.window.draw_if_needed(|renderer| {
-            draw(renderer, &mut view.buffer, width, height);
-            rendered = true;
-        });
-        if !rendered {
-            // A redraw was not needed, but the caller still needs pixels.
-            let mut any = false;
-            view.window.draw_if_needed(|renderer| {
-                draw(renderer, &mut view.buffer, width, height);
-                any = true;
-            });
-            if !any && view.buffer.len() != (width * height * 4) as usize {
-                return 0;
-            }
-        }
+        view.window.draw_if_needed(|renderer| draw(renderer, &mut view.buffer, width, height));
         let len = (width * height * 4) as usize;
         if view.buffer.len() < len {
             return 0;

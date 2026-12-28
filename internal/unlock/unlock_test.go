@@ -29,12 +29,11 @@ func TestIsLocked(t *testing.T) {
 	}
 }
 
-func TestParseSize(t *testing.T) {
-	w, h, err := parseSize("Physical size: 1080x2392\n")
-	if err != nil || w != 1080 || h != 2392 {
-		t.Fatal(w, h, err)
+func TestPadShowing(t *testing.T) {
+	if padShowing("  mBouncerVisible=false\n isPrimaryBouncerShowingOrWillBeShowing=false") {
+		t.Fatal("saw a pad that is hidden")
 	}
-	if _, _, err := parseSize("Override size: 720x1600"); err == nil {
-		t.Fatal("took an override for the physical size")
+	if !padShowing("  mBouncerVisible=true") {
+		t.Fatal("missed the pad")
 	}
 }

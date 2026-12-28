@@ -43,38 +43,33 @@ func DefaultOptions() Options {
 	}
 }
 
+// The steps the loading window lists.
+const (
+	stepFind = iota
+	stepLink
+	stepJoin
+	stepOpen
+)
+
 // Up runs the whole path. A live session is reported and left alone. A failure
-// after the group is up tears it down again.
+// after the group is up tears it down again. Closing the loading window, or a
+// signal, cancels.
 func Up(ctx context.Context, opt Options) (err error) {
 	dir, err := state.Dir()
 	if err != nil {
 		return err
 	}
-	var p *panel.Panel
-	if existing, err := state.Load(dir); err == nil {
-		if alive(existing) {
-			if opt.NoScrcpy || running(existing.ScrcpyPID) == "running" || existing.ADBSerial == "" {
-				fmt.Printf("already up: group %s on %s\n", existing.SSID, existing.GroupIface)
-				return nil
-			}
-			p, err = panel.Start(dir, unlock.Saved(context.Background()))
-			if err != nil {
+	var existing *state.Session
+	if st, err := state.Load(dir); err == nil {
+		if !alive(st) {
+			if err := Down(ctx, opt.Iface); err != nil {
 				return err
 			}
-			defer func() {
-				if err != nil {
-					p.Fail(err)
-				}
-			}()
-			existing.ScrcpyPID = p.PID()
-			if err := state.Save(dir, existing); err != nil {
-				p.Close()
-				return err
-			}
-			return mirror(dir, existing, p)
-		}
-		if err := Down(ctx, opt.Iface); err != nil {
-			return err
+		} else if opt.NoScrcpy || running(st.ScrcpyPID) == "running" || st.ADBSerial == "" {
+			fmt.Printf("already up: group %s on %s\n", st.SSID, st.GroupIface)
+			return nil
+		} else {
+			existing = &st
 		}
 	}
 	for _, tool := range []string{"nmcli", "iw", "ip", "adb"} {
@@ -82,31 +77,80 @@ func Up(ctx context.Context, opt Options) (err error) {
 			return err
 		}
 	}
+
+	var p *panel.Panel
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if !opt.NoScrcpy {
-		p, err = panel.Start(dir, unlock.Saved(context.Background()))
+		p, err = panel.Start(dir, unlock.Saved(ctx))
 		if err != nil {
 			return err
 		}
-		defer func() {
-			if err != nil {
-				p.Fail(err)
+		go func() {
+			select {
+			case <-p.Done():
+				cancel()
+			case <-ctx.Done():
 			}
 		}()
-		p.Update("Finding your phone...")
+	}
+	linked := false
+	// One handler, so the order is fixed: give Wi-Fi back first, then leave
+	// the reason on screen.
+	defer func() {
+		if err == nil {
+			return
+		}
+		cancelled := ctx.Err() != nil
+		if linked {
+			if st, lerr := state.Load(dir); lerr == nil && !cancelled {
+				st.ScrcpyPID = 0
+				_ = state.Save(dir, st)
+			}
+			_ = Down(ctx, opt.Iface)
+		}
+		if cancelled {
+			if msg := p.LastError(); msg != "" {
+				_ = exec.Command("notify-send", "--app-name=Phone", "Phone", msg).Run()
+			}
+			p.Close()
+			err = nil
+			return
+		}
+		p.Fail(ctx, err)
+	}()
+
+	if existing != nil {
+		existing.ScrcpyPID = p.PID()
+		if err := state.Save(dir, *existing); err != nil {
+			return err
+		}
+		p.Step(stepOpen, "Reopening the phone screen")
+		return mirror(ctx, dir, *existing, p)
 	}
 
+	p.Step(stepFind, "Looking for it over Bluetooth")
 	if err := daemon.WaitConnected(ctx, opt.LinkTimeout); err != nil {
 		return err
 	}
-	p.Update("Phone found. Starting the direct link...")
+	p.Step(stepLink, "Setting up Wi-Fi Direct")
 	fmt.Println("phone found over Bluetooth")
 
 	route, _ := nm.DefaultRouteDev(ctx)
+	join := func(g *wifi.Group) error {
+		_, err := daemon.Ask(daemon.Request{Message: &daemon.Message{T: "join", SSID: g.SSID, Passphrase: g.Passphrase}})
+		return err
+	}
+	asked := false
 	ws, err := wifi.Up(ctx, wifi.Config{
 		StateDir:        dir,
 		StationIface:    opt.Iface,
 		StationSSID:     opt.StationSSID,
 		HadDefaultRoute: route != "" && route != opt.Iface,
+		OnGroup: func(g *wifi.Group) {
+			p.Step(stepJoin, "Waiting for your phone to join")
+			asked = join(g) == nil
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("wifi: %w", err)
@@ -114,26 +158,21 @@ func Up(ctx context.Context, opt Options) (err error) {
 	st := toState(ws)
 	st.ScrcpyPID = p.PID()
 	if err := state.Save(dir, st); err != nil {
-		_ = wifi.Down(context.Background(), ws)
+		_ = wifi.Down(context.WithoutCancel(ctx), ws)
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = Down(context.Background(), opt.Iface)
-		}
-	}()
+	linked = true
 	fmt.Printf("direct link %s on %d MHz\n", ws.Group.SSID, ws.Group.Frequency)
-	p.Update("Direct link ready. Waiting for the phone...")
 
-	// Bluetooth can blink while the radio changes channel.
-	if err := daemon.WaitConnected(ctx, opt.LinkTimeout); err != nil {
-		return err
+	if !asked {
+		// Bluetooth can blink while the radio changes channel.
+		if err := daemon.WaitConnected(ctx, opt.LinkTimeout); err != nil {
+			return err
+		}
+		if err := join(ws.Group); err != nil {
+			return err
+		}
 	}
-	join := daemon.Message{T: "join", SSID: ws.Group.SSID, Passphrase: ws.Group.Passphrase}
-	if _, err := daemon.Ask(daemon.Request{Message: &join}); err != nil {
-		return err
-	}
-	p.Update("Waiting for the phone to join the direct link...")
 	ip, _, err := wifi.WaitForLease(ctx, dir, ws.Group.Iface, opt.JoinTimeout)
 	if err != nil {
 		return err
@@ -144,10 +183,10 @@ func Up(ctx context.Context, opt Options) (err error) {
 	fmt.Printf("phone joined at %s\n", ip)
 	st.PhoneIP = ip.String()
 
-	p.Update("Connecting control...")
+	p.Step(stepOpen, "Connecting")
 	serial := net.JoinHostPort(st.PhoneIP, pairing.ADBPort)
 	if err := adbConnect(ctx, serial, opt.ADBTimeout); err != nil {
-		return fmt.Errorf("%w\nphone: after a phone restart, plug it in and run 'phone prepare'", err)
+		return fmt.Errorf("%w\nAfter a phone restart, plug it in and run 'phone prepare'", err)
 	}
 	st.ADBSerial = serial
 	if err := state.Save(dir, st); err != nil {
@@ -156,33 +195,61 @@ func Up(ctx context.Context, opt Options) (err error) {
 	if opt.NoScrcpy {
 		return nil
 	}
-	return mirror(dir, st, p)
+	return mirror(ctx, dir, st, p)
 }
 
-func mirror(dir string, st state.Session, p *panel.Panel) error {
-	// Unlock before scrcpy starts streaming. scrcpy with --turn-screen-off
-	// exits as soon as the phone is woken and unlocked, so a phone with a
-	// saved PIN keeps its screen on instead, held awake while the window is open.
-	p.Update("Unlocking your phone...")
-	uctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+// mirror unlocks the phone, then starts scrcpy behind the loading view.
+func mirror(ctx context.Context, dir string, st state.Session, p *panel.Panel) error {
+	p.Status("Unlocking")
+	// Ends when adbd does.
+	probe := exec.Command("adb", "-s", st.ADBSerial, "shell", "sleep 30")
+	if err := probe.Start(); err != nil {
+		return err
+	}
+	dropped := make(chan struct{})
+	go func() {
+		_ = probe.Wait()
+		close(dropped)
+	}()
+	defer func() { _ = probe.Process.Kill() }()
+
+	// Not cancelled part way: the phone has to end up known to be unlocked, so
+	// that closing locks it again.
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	unlocked, err := unlock.Phone(uctx, st.ADBSerial)
 	cancel()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "phone: %v\n", err)
-		_ = exec.Command("notify-send", "--app-name=Phone", "Phone", err.Error()).Run()
-	}
 	if unlocked {
 		st.Unlocked = true
 		if err := state.Save(dir, st); err != nil {
 			return err
 		}
 	}
-	p.Update("Opening the phone screen...")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "phone: %v\n", err)
+		_ = exec.Command("notify-send", "--app-name=Phone", "Phone", err.Error()).Run()
+	}
+	if unlocked {
+		// Unlocking switches the phone's USB mode, which restarts adbd and
+		// would take a scrcpy that was already connected down with it.
+		select {
+		case <-dropped:
+			p.Status("Reconnecting")
+			_, _ = executil.Run(ctx, "adb", "disconnect", st.ADBSerial)
+			if err := adbConnect(ctx, st.ADBSerial, 10*time.Second); err != nil {
+				return err
+			}
+		case <-time.After(1200 * time.Millisecond):
+		}
+	}
 	if err := p.SetSerial(st.ADBSerial); err != nil {
 		return fmt.Errorf("start scrcpy: %w", err)
 	}
-	pid := p.PID()
-	if err := watch(pid); err != nil {
+	p.Status("Opening your screen")
+	p.Reveal()
+	if err := watch(p.PID()); err != nil {
 		return err
 	}
 	bread.Emit("control.started", struct{}{})
@@ -256,6 +323,8 @@ func Recover(ctx context.Context) error {
 // Down tears the session down. With no session file it still tries to return
 // wlan0 to NetworkManager, which is the state a crashed run can leave behind.
 func Down(ctx context.Context, iface string) error {
+	// Half a teardown leaves the laptop without Wi-Fi, so it is not cancelled.
+	ctx = context.WithoutCancel(ctx)
 	dir, err := state.Dir()
 	if err != nil {
 		return err
@@ -382,7 +451,9 @@ func adbConnect(ctx context.Context, serial string, timeout time.Duration) error
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		res, err := executil.Run(ctx, "adb", "connect", serial)
+		actx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		res, err := executil.Run(actx, "adb", "connect", serial)
+		cancel()
 		text := res.Stdout + res.Stderr
 		if err == nil && (strings.Contains(text, "connected to") || strings.Contains(text, "already connected")) {
 			out, derr := executil.Output(ctx, "adb", "devices")
@@ -395,7 +466,7 @@ func adbConnect(ctx context.Context, serial string, timeout time.Duration) error
 		} else {
 			last = fmt.Errorf("%s", strings.TrimSpace(text))
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	if last == nil {
 		last = fmt.Errorf("timed out")

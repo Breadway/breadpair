@@ -5,11 +5,13 @@ package panel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,14 +19,13 @@ import (
 )
 
 type Panel struct {
-	mu    sync.Mutex
-	cmd   *exec.Cmd
-	log   *os.File
-	fifo  *os.File
-	path  string
-	done  chan struct{}
-	dead  bool
-	alive bool
+	mu   sync.Mutex
+	cmd  *exec.Cmd
+	log  *os.File
+	fifo *os.File
+	path string
+	done chan struct{}
+	dead bool
 }
 
 func libDir() string {
@@ -80,7 +81,7 @@ func Start(dir string, keepOn bool) (*Panel, error) {
 		log.Close()
 		return nil, fmt.Errorf("start scrcpy: %w", err)
 	}
-	p := &Panel{cmd: cmd, log: log, path: pipe, done: make(chan struct{}), alive: true}
+	p := &Panel{cmd: cmd, log: log, path: pipe, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		close(p.done)
@@ -106,6 +107,7 @@ func Start(dir string, keepOn bool) (*Panel, error) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	p.sendTheme()
 	return p, nil
 }
 
@@ -116,55 +118,74 @@ func (p *Panel) PID() int {
 	return p.cmd.Process.Pid
 }
 
-func (p *Panel) Alive() bool {
-	if p == nil {
-		return false
-	}
-	select {
-	case <-p.done:
-		return false
-	default:
-		return true
-	}
-}
-
-// Update changes the status text in the loading screen. Safe when p is nil.
-func (p *Panel) Update(text string) {
-	if p == nil || p.fifo == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.dead {
-		return
-	}
-	clean := strings.Join(strings.Fields(text), " ")
-	_, _ = fmt.Fprintf(p.fifo, "status %s\n", clean)
-}
-
-// SetSerial lets scrcpy connect and replace the loading view with video.
-func (p *Panel) SetSerial(serial string) error {
+// send writes one line to the loader. Safe when p is nil.
+func (p *Panel) send(verb, arg string) error {
 	if p == nil || p.fifo == nil {
 		return errors.New("no loading window")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, err := fmt.Fprintf(p.fifo, "serial %s\n", serial)
+	if p.dead {
+		return errors.New("the loading window is closed")
+	}
+	_, err := fmt.Fprintf(p.fifo, "%s %s\n", verb, strings.Join(strings.Fields(arg), " "))
 	return err
 }
 
-// Fail shows the reason in the loading window for a few seconds, then closes it.
-func (p *Panel) Fail(err error) {
+// Step moves the progress list on and says what is happening.
+func (p *Panel) Step(n int, text string) {
+	_ = p.send("step", strconv.Itoa(n))
+	p.Status(text)
+}
+
+// Status changes the line under the title.
+func (p *Panel) Status(text string) { _ = p.send("status", text) }
+
+// SetSerial lets scrcpy connect. The loading view stays until Reveal.
+func (p *Panel) SetSerial(serial string) error { return p.send("serial", serial) }
+
+// Reveal swaps the loading view for the video once a frame has arrived.
+func (p *Panel) Reveal() { _ = p.send("show", "") }
+
+// Done is closed when the window's process exits.
+func (p *Panel) Done() <-chan struct{} { return p.done }
+
+// Fail shows the reason in the window for a few seconds, then closes it.
+func (p *Panel) Fail(ctx context.Context, err error) {
 	if p == nil || err == nil {
 		return
 	}
-	msg := strings.Join(strings.Fields(err.Error()), " ")
-	if len(msg) > 600 {
-		msg = msg[:600] + "..."
+	msg := err.Error()
+	if len(msg) > 300 {
+		msg = msg[:300] + "..."
 	}
-	p.Update("Couldn't connect: " + msg)
-	time.Sleep(4 * time.Second)
+	if p.send("error", msg) == nil {
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+		case <-time.After(6 * time.Second):
+		}
+	}
 	p.Close()
+}
+
+// LastError is the last error scrcpy logged, to explain a window that closed
+// by itself.
+func (p *Panel) LastError() string {
+	if p == nil {
+		return ""
+	}
+	raw, err := os.ReadFile(p.log.Name())
+	if err != nil {
+		return ""
+	}
+	last := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "ERROR: "); ok {
+			last = v
+		}
+	}
+	return last
 }
 
 // Close stops the panel process and removes the fifo.
@@ -197,17 +218,19 @@ func (p *Panel) Close() {
 	_ = os.Remove(path)
 }
 
-// RunWatch ends the session when the patched scrcpy process closes its window.
-func WatchPID(ctx context.Context, pid int) {
-	for {
-		name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-		if err != nil || strings.TrimSpace(string(name)) != "scrcpy" {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(300 * time.Millisecond):
-		}
+// sendTheme passes the desktop's pywal colors to the loading view, which has
+// its own defaults for when there are none.
+func (p *Panel) sendTheme() {
+	home, _ := os.UserHomeDir()
+	raw, err := os.ReadFile(filepath.Join(home, ".cache/wal/colors.json"))
+	if err != nil {
+		return
+	}
+	var wal struct {
+		Special struct{ Background, Foreground string }
+		Colors  struct{ Color4 string }
+	}
+	if json.Unmarshal(raw, &wal) == nil {
+		_ = p.send("theme", wal.Special.Background+" "+wal.Special.Foreground+" "+wal.Colors.Color4)
 	}
 }

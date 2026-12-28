@@ -13,8 +13,9 @@ phone setup          install, pair and prepare
 ## What it does
 
 - **Phone panel**: a full-height strip on the right, on every workspace. It
-  opens immediately with a Slint status screen, then the same window shows the
-  live `scrcpy` video once the phone is connected. Other windows move over for
+  opens immediately with a Slint progress screen in the pywal colors, then the
+  same window shows the live `scrcpy` video once the phone is unlocked. Press the
+  key again, or close the window, to cancel while it is connecting. Other windows move over for
   it and back when it closes. Closing the panel locks the phone if `phone up`
   unlocked it.
 - **Notifications**: phone notifications become `bread.phone.notification`

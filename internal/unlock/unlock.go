@@ -71,81 +71,76 @@ func Phone(ctx context.Context, serial string) (bool, error) {
 	if err != nil || !is {
 		return false, err
 	}
-	// Waking alone shows the fingerprint prompt on this phone. A swipe up
-	// from the lower half of the lock screen is what opens the PIN pad.
-	w, h, err := screenSize(ctx, serial)
-	if err != nil {
+	// Waking alone shows the fingerprint prompt on this phone. Asking for the
+	// keyguard to be dismissed opens the PIN pad directly; the swipe is for
+	// a phone that ignores that.
+	if _, err := shell(ctx, serial, "input keyevent 224; wm dismiss-keyguard", ""); err != nil {
 		return false, err
 	}
-	if _, err := shell(ctx, serial, "input keyevent 224", ""); err != nil {
-		return false, err
+	if !waitForPad(ctx, serial, 3*time.Second) {
+		if _, err := shell(ctx, serial, swipeUp, ""); err != nil {
+			return false, err
+		}
+		if !waitForPad(ctx, serial, 3*time.Second) {
+			note("PIN pad did not appear after waking the phone")
+			return false, errors.New("the lock screen did not show its PIN pad; the saved PIN was kept")
+		}
 	}
-	time.Sleep(700 * time.Millisecond)
-	swipe := fmt.Sprintf("input swipe %d %d %d %d 300", w/2, h*72/100, w/2, h*22/100)
-	if _, err := shell(ctx, serial, swipe, ""); err != nil {
-		return false, err
-	}
-	if !waitForField(ctx, serial, "pinEntry", 3*time.Second) {
-		note(ctx, "PIN pad did not appear after waking the phone")
-		return false, errors.New("the lock screen did not show its PIN pad; the saved PIN was kept")
-	}
+	// The pad is reported while it is still sliding in, and early digits are lost.
+	time.Sleep(350 * time.Millisecond)
 	// adbd logs the command it is given, so the PIN goes in on stdin. The
 	// PIN pad submits by itself once the right number of digits is in, so
 	// nothing is pressed after this.
 	if _, err := shell(ctx, serial, `read -r p; input text "$p"`, pin+"\n"); err != nil {
 		return false, err
 	}
-	for range 15 {
-		time.Sleep(300 * time.Millisecond)
-		if is, err := locked(ctx, serial); err == nil && !is {
-			note(ctx, "unlocked")
+	stillLocked := false
+	for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(100 * time.Millisecond)
+		is, err := locked(ctx, serial)
+		if err == nil && !is {
+			note("unlocked")
 			return true, nil
 		}
+		stillLocked = err == nil
+		if err != nil {
+			// adbd restarts as the phone unlocks.
+			_, _ = executil.Run(ctx, "adb", "connect", serial)
+		}
+	}
+	// A lost adb link proves nothing about the PIN.
+	if !stillLocked || ctx.Err() != nil {
+		note("could not tell whether the phone unlocked; the PIN was kept")
+		return false, errors.New("could not tell whether the phone unlocked")
 	}
 	// Trying a wrong PIN on every connection would lock the user out.
-	Forget(ctx)
-	note(ctx, "still locked after entering the PIN; the PIN was removed")
+	Forget(context.Background())
+	note("still locked after entering the PIN; the PIN was removed")
 	return false, errors.New("the saved PIN did not unlock the phone, so it was removed; run 'phone pin' to save it again")
 }
 
-func waitForField(ctx context.Context, serial, id string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		out, err := shell(ctx, serial, `uiautomator dump /data/local/tmp/breadpair-ui.xml >/dev/null 2>&1; grep -c 'resource-id="com.android.systemui:id/`+id+`"' /data/local/tmp/breadpair-ui.xml; rm -f /data/local/tmp/breadpair-ui.xml`, "")
-		if err == nil && strings.TrimSpace(out) != "0" {
+// swipeUp goes from the lower half of the lock screen, scaled to its size.
+const swipeUp = `s=$(wm size); s=${s##* }; w=${s%x*}; h=${s#*x}; input swipe $((w/2)) $((h*72/100)) $((w/2)) $((h*22/100)) 200`
+
+func waitForPad(ctx context.Context, serial string, timeout time.Duration) bool {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline) && ctx.Err() == nil; {
+		out, err := shell(ctx, serial, "dumpsys activity service com.android.systemui/.SystemUIService", "")
+		if err == nil && padShowing(out) {
 			return true
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	return false
 }
 
-func screenSize(ctx context.Context, serial string) (int, int, error) {
-	out, err := shell(ctx, serial, "wm size", "")
-	if err != nil {
-		return 0, 0, err
-	}
-	return parseSize(out)
-}
-
-func parseSize(out string) (int, int, error) {
-	for _, line := range strings.Split(out, "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Physical size: "); ok {
-			w, h, ok := strings.Cut(v, "x")
-			var width, height int
-			if _, err := fmt.Sscanf(w, "%d", &width); err == nil {
-				if _, err := fmt.Sscanf(h, "%d", &height); err == nil && ok && width > 0 && height > 0 {
-					return width, height, nil
-				}
-			}
-		}
-	}
-	return 0, 0, errors.New("the phone did not say its screen size")
+func padShowing(dump string) bool {
+	return strings.Contains(dump, "mBouncerVisible=true") ||
+		strings.Contains(dump, "isPrimaryBouncerShowingOrWillBeShowing=true")
 }
 
 // note keeps a short history for the user to look at when unlocking fails
 // from a key, where there is no terminal to show the error in.
-func note(ctx context.Context, msg string) {
+func note(msg string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return

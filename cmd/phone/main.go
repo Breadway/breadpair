@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"breadway.dev/breadpair/internal/daemon"
 	"breadway.dev/breadpair/internal/pairing"
@@ -37,6 +38,10 @@ func main() {
 	case "down":
 		err = down(ctx, os.Args[2:])
 	case "toggle":
+		// A second press while connecting means stop.
+		if cancelRunning() {
+			break
+		}
 		if session.Live() {
 			err = down(ctx, nil)
 		} else {
@@ -117,15 +122,50 @@ func down(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	cancelRunning()
+	// The window watcher may be part way through the same teardown.
+	for range 200 {
+		if release, err := lock(); err == nil {
+			release()
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	return locked(func() error { return session.Down(ctx, iface) })
 }
 
-func locked(fn func() error) error {
+func lock() (func(), error) {
 	dir, err := state.Dir()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	release, err := state.Lock(dir)
+	return state.Lock(dir)
+}
+
+// cancelRunning signals another phone command that holds the lock. A teardown
+// ignores the signal; a connection in progress stops and cleans up.
+func cancelRunning() bool {
+	if release, err := lock(); err == nil {
+		release()
+		return false
+	}
+	dir, err := state.Dir()
+	if err != nil {
+		return false
+	}
+	pid := state.Holder(dir)
+	// The service also takes the lock while it cleans up, and must not be
+	// signalled.
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	args := strings.Split(string(raw), "\x00")
+	if err != nil || len(args) < 2 || (args[1] != "up" && args[1] != "toggle") {
+		return false
+	}
+	return syscall.Kill(pid, syscall.SIGTERM) == nil
+}
+
+func locked(fn func() error) error {
+	release, err := lock()
 	if err != nil {
 		return err
 	}

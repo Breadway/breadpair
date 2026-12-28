@@ -2,8 +2,11 @@ package state
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -21,5 +24,18 @@ func Lock(dir string) (release func(), err error) {
 		}
 		return nil, err
 	}
+	if err := f.Truncate(0); err == nil {
+		fmt.Fprint(f, os.Getpid())
+	}
 	return func() { f.Close() }, nil
+}
+
+// Holder is the process that last took the lock, or 0.
+func Holder(dir string) int {
+	raw, err := os.ReadFile(filepath.Join(dir, "lock"))
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	return pid
 }

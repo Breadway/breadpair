@@ -12,7 +12,7 @@ index ecb1f0b..1eb0594 100644
             dependencies: dependencies,
             include_directories: src_dir,
 diff --git a/app/src/scrcpy.c b/app/src/scrcpy.c
-index a3826ff..19b0a29 100644
+index a3826ff..50079d7 100644
 --- a/app/src/scrcpy.c
 +++ b/app/src/scrcpy.c
 @@ -1,4 +1,5 @@
@@ -21,7 +21,53 @@ index a3826ff..19b0a29 100644
  
  #include <assert.h>
  #include <inttypes.h>
-@@ -467,6 +468,20 @@ scrcpy(struct scrcpy_options *options) {
+@@ -95,7 +96,25 @@ struct scrcpy {
+ static enum scrcpy_exit_code
+ event_loop(struct scrcpy *s, bool has_screen) {
+     SDL_Event event;
+-    while (SDL_WaitEvent(&event)) {
++    for (;;) {
++        // The loading view animates until the video replaces it.
++        bool loading = bp_panel_active();
++        bool got = loading ? SDL_WaitEventTimeout(&event, 33)
++                           : SDL_WaitEvent(&event);
++        if (bp_panel_tick() && has_screen && s->screen.window_shown) {
++            sc_screen_reveal(&s->screen);
++        }
++        if (!got) {
++            if (loading) {
++                continue;
++            }
++            break;
++        }
++        // Nothing typed or clicked on the loading view reaches the phone.
++        if (bp_panel_active() && event.type >= SDL_EVENT_KEY_DOWN
++                && event.type < SDL_EVENT_CLIPBOARD_UPDATE) {
++            continue;
++        }
+         switch (event.type) {
+             case SC_EVENT_DEVICE_DISCONNECTED:
+                 LOGW("Device disconnected");
+@@ -142,7 +161,17 @@ event_loop(struct scrcpy *s, bool has_screen) {
+ static bool
+ await_for_server(bool *connected) {
+     SDL_Event event;
+-    while (SDL_WaitEvent(&event)) {
++    for (;;) {
++        bool loading = bp_panel_active();
++        bool got = loading ? SDL_WaitEventTimeout(&event, 33)
++                           : SDL_WaitEvent(&event);
++        bp_panel_tick();
++        if (!got) {
++            if (loading) {
++                continue;
++            }
++            break;
++        }
+         switch (event.type) {
+             case SDL_EVENT_QUIT:
+                 if (connected) {
+@@ -467,6 +496,22 @@ scrcpy(struct scrcpy_options *options) {
      // SDL
      sc_sdl_set_hints(options->render_driver, options->disable_screensaver);
  
@@ -36,14 +82,16 @@ index a3826ff..19b0a29 100644
 +            if (r < 0) goto release;
 +            SDL_Delay(33);
 +        }
-+        params.req_serial = bp_panel_serial();
++        // sc_server_init() has already copied params.
++        free((char *) s->server.params.req_serial);
++        s->server.params.req_serial = strdup(bp_panel_serial());
 +    }
 +
      if (!sc_server_start(&s->server)) {
          goto end;
      }
 diff --git a/app/src/screen.c b/app/src/screen.c
-index e2fa9d2..8dfcf00 100644
+index e2fa9d2..ddd7de1 100644
 --- a/app/src/screen.c
 +++ b/app/src/screen.c
 @@ -1,4 +1,5 @@
@@ -64,7 +112,19 @@ index e2fa9d2..8dfcf00 100644
  
      if (update_content_rect) {
          sc_screen_update_content_rect(screen);
-@@ -619,8 +625,8 @@ sc_screen_init(struct sc_screen *screen,
+@@ -527,6 +533,11 @@ sc_screen_frame_sink_push_session(struct sc_frame_sink *sink,
+     return SC_SINK_OK;
+ }
+ 
++void
++sc_screen_reveal(struct sc_screen *screen) {
++    sc_screen_render(screen, true);
++}
++
+ bool
+ sc_screen_init(struct sc_screen *screen,
+                const struct sc_screen_params *params) {
+@@ -619,8 +630,8 @@ sc_screen_init(struct sc_screen *screen,
      }
  
      // The window will be positioned and sized on first video frame
@@ -75,7 +135,7 @@ index e2fa9d2..8dfcf00 100644
      if (!screen->window) {
          LOGE("Could not create window: %s", SDL_GetError());
          goto error_destroy_fps_counter;
-@@ -631,9 +637,12 @@ sc_screen_init(struct sc_screen *screen,
+@@ -631,9 +642,12 @@ sc_screen_init(struct sc_screen *screen,
          .width = width,
          .height = height,
      };
@@ -90,7 +150,7 @@ index e2fa9d2..8dfcf00 100644
      if (!screen->renderer) {
          LOGE("Could not create renderer: %s", SDL_GetError());
          goto error_destroy_window;
-@@ -813,6 +822,11 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
+@@ -813,6 +827,11 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
          sc_screen_track_resize(screen, window_size);
      }
  
@@ -102,7 +162,7 @@ index e2fa9d2..8dfcf00 100644
      assert(is_windowed(screen));
      set_aspect_ratio(screen, screen->content_size);
      sc_screen_set_window_size(screen, window_size);
-@@ -1014,6 +1028,7 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize) {
+@@ -1014,6 +1033,7 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize) {
          sc_screen_update_content_rect(screen);
      }
  
@@ -110,7 +170,7 @@ index e2fa9d2..8dfcf00 100644
      bool ok = sc_texture_prepare(&screen->tex, frame);
      if (!ok) {
          return false;
-@@ -1237,7 +1252,7 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+@@ -1237,7 +1257,7 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
                  sc_mouse_capture_set_active(&screen->mc, true);
              }
  
@@ -119,3 +179,18 @@ index e2fa9d2..8dfcf00 100644
              return true;
          }
          case SC_EVENT_NEW_FRAME: {
+diff --git a/app/src/screen.h b/app/src/screen.h
+index 90bec27..8710417 100644
+--- a/app/src/screen.h
++++ b/app/src/screen.h
+@@ -154,6 +154,10 @@ struct sc_screen_params {
+ };
+ 
+ // initialize screen, create window, renderer and texture (window is hidden)
++// Draw the video over the loading view.
++void
++sc_screen_reveal(struct sc_screen *screen);
++
+ bool
+ sc_screen_init(struct sc_screen *screen, const struct sc_screen_params *params);
+ 
