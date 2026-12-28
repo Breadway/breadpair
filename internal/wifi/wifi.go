@@ -394,8 +394,8 @@ func connectStation(ctx context.Context, s *Session, cfg Config) (*Station, erro
 		}
 		_, _ = cli(ctx, s.StationIface, "disable_network", id)
 	}
-	_, _ = cli(ctx, s.StationIface, "scan")
-	time.Sleep(2 * time.Second)
+	// select_network can trigger its own scan; an explicit scan plus a fixed
+	// sleep here delayed association by several seconds.
 	for i := range saved {
 		id := fmt.Sprint(i)
 		_, _ = cli(ctx, s.StationIface, "select_network", id)
@@ -626,7 +626,7 @@ func WaitForLease(ctx context.Context, stateDir, iface string, timeout time.Dura
 		if err == nil {
 			return ip, mac, nil
 		}
-		time.Sleep(time.Second)
+		time.Sleep(200 * time.Millisecond)
 	}
 	return nil, nil, fmt.Errorf("no phone took a DHCP lease on the group within %s", timeout)
 }

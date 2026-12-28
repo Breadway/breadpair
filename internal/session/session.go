@@ -395,7 +395,7 @@ func adbConnect(ctx context.Context, serial string, timeout time.Duration) error
 		} else {
 			last = fmt.Errorf("%s", strings.TrimSpace(text))
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(250 * time.Millisecond)
 	}
 	if last == nil {
 		last = fmt.Errorf("timed out")
