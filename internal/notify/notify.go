@@ -95,7 +95,7 @@ var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 // Show posts or updates one notification.
 func (d *Desktop) Show(key, app, title, text string, quiet, hasOpen bool, actions []Action) error {
-	var flat []string
+	flat := []string{}
 	if hasOpen {
 		flat = append(flat, "default", "Open")
 	}
