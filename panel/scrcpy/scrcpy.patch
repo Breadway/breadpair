@@ -12,7 +12,7 @@ index ecb1f0b..1eb0594 100644
             dependencies: dependencies,
             include_directories: src_dir,
 diff --git a/app/src/scrcpy.c b/app/src/scrcpy.c
-index a3826ff..f89e345 100644
+index a3826ff..19b0a29 100644
 --- a/app/src/scrcpy.c
 +++ b/app/src/scrcpy.c
 @@ -1,4 +1,5 @@
@@ -21,16 +21,7 @@ index a3826ff..f89e345 100644
  
  #include <assert.h>
  #include <inttypes.h>
-@@ -389,7 +390,7 @@ scrcpy(struct scrcpy_options *options) {
- 
-     struct sc_server_params params = {
-         .scid = scid,
--        .req_serial = options->serial,
-+        .req_serial = bp_panel_serial() ? bp_panel_serial() : options->serial,
-         .select_usb = options->select_usb,
-         .select_tcpip = options->select_tcpip,
-         .log_level = options->log_level,
-@@ -467,6 +468,19 @@ scrcpy(struct scrcpy_options *options) {
+@@ -467,6 +468,20 @@ scrcpy(struct scrcpy_options *options) {
      // SDL
      sc_sdl_set_hints(options->render_driver, options->disable_screensaver);
  
@@ -45,6 +36,7 @@ index a3826ff..f89e345 100644
 +            if (r < 0) goto release;
 +            SDL_Delay(33);
 +        }
++        params.req_serial = bp_panel_serial();
 +    }
 +
      if (!sc_server_start(&s->server)) {
