@@ -61,8 +61,8 @@ func (w *Window) Update(text string) {
 	if w.closed {
 		return
 	}
-	// Zenity's progress dialog takes a plain line as its new label.
-	_, _ = fmt.Fprintln(w.stdin, strings.ReplaceAll(text, "\n", " "))
+	// Zenity's progress dialog takes a line starting with # as its new label.
+	_, _ = fmt.Fprintln(w.stdin, "# "+strings.ReplaceAll(text, "\n", " "))
 }
 
 // Close takes the status window away. It is safe to call more than once.
