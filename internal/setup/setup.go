@@ -1,0 +1,251 @@
+// Package setup installs the user service and checks that everything the
+// phone link needs is in place.
+package setup
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"breadway.dev/breadpair/internal/daemon"
+	"breadway.dev/breadpair/internal/executil"
+	"breadway.dev/breadpair/internal/pairing"
+	"breadway.dev/breadpair/internal/state"
+	"breadway.dev/breadpair/internal/unlock"
+)
+
+//go:embed phone.png
+var phoneIcon []byte
+
+const unit = `[Unit]
+Description=Bluetooth link to the paired phone
+After=breadd.service
+
+[Service]
+ExecStart=%h/.local/bin/phone daemon
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`
+
+const die = `# root commands for phone
+#
+# Install with:
+#   sudo install -m 440 %s /etc/sudoers.d/breadpair
+#   sudo visudo -cf /etc/sudoers.d/breadpair
+
+%[1]s ALL=(root) NOPASSWD: /usr/bin/wpa_supplicant, /usr/bin/wpa_cli, /usr/bin/ip, /usr/bin/iw, /usr/bin/nmcli, /usr/bin/dnsmasq, /usr/bin/ufw, /usr/bin/find, /usr/bin/cat, /usr/bin/touch, /usr/bin/chown, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/kill, /usr/bin/ss
+%[1]s ALL=(root) NOPASSWD: /usr/local/bin/phone dhcp4 wlan0, %[2]s dhcp4 wlan0
+`
+
+var tools = []struct{ name, pkg string }{
+	{"wpa_supplicant", "wpa_supplicant"}, {"wpa_cli", "wpa_supplicant"}, {"dnsmasq", "dnsmasq"},
+	{"iw", "iw"}, {"ip", "iproute2"}, {"nmcli", "networkmanager"}, {"adb", "android-tools"},
+	{"scrcpy", "scrcpy"}, {"secret-tool", "libsecret"}, {"notify-send", "libnotify"},
+	{"zenity", "zenity"}, {"bluetoothctl", "bluez-utils"},
+}
+
+// Setup puts the binary, icon and user service in place, then pairs and
+// prepares the phone if it is on USB.
+func Setup(ctx context.Context, adapter string) error {
+	var missing []string
+	for _, t := range tools {
+		if _, err := exec.LookPath(t.name); err != nil {
+			missing = append(missing, t.pkg)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("install these first: sudo pacman -S %s", strings.Join(unique(missing), " "))
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	bin := filepath.Join(home, ".local/bin/phone")
+	if err := installFile(self, bin, 0o755); err != nil {
+		return err
+	}
+	iconDir := filepath.Join(home, ".local/share/breadpair/icons")
+	if err := os.MkdirAll(iconDir, 0o755); err != nil {
+		return err
+	}
+	icon := filepath.Join(iconDir, "scrcpy.png")
+	if err := os.WriteFile(icon, phoneIcon, 0o644); err != nil {
+		return err
+	}
+	unitDir := filepath.Join(home, ".config/systemd/user")
+	if err := os.MkdirAll(unitDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(unitDir, "breadpair.service"), []byte(unit), 0o644); err != nil {
+		return err
+	}
+	if _, err := executil.Run(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+		return err
+	}
+	if _, err := executil.Run(ctx, "systemctl", "--user", "enable", "--now", "breadpair.service"); err != nil {
+		return err
+	}
+	if _, err := executil.Run(ctx, "systemctl", "--user", "restart", "breadpair.service"); err != nil {
+		return err
+	}
+	fmt.Println("installed the background service and icon")
+
+	if _, err := executil.Sudo(ctx, "nmcli", "--version"); err != nil {
+		sudoers := filepath.Join(home, ".config/breadpair/sudoers.d-breadpair")
+		if err := os.MkdirAll(filepath.Dir(sudoers), 0o700); err != nil {
+			return err
+		}
+		user := os.Getenv("USER")
+		if user == "" {
+			user = "breadway"
+		}
+		body := fmt.Sprintf(die, bin, user)
+		if err := os.WriteFile(sudoers, []byte(body), 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("Root commands are not allowed without a password yet. Run:\n  sudo install -m 440 %s /etc/sudoers.d/breadpair\n  sudo visudo -cf /etc/sudoers.d/breadpair\nThen run 'phone setup' again.\n", sudoers)
+		return errors.New("sudoers drop-in is not installed")
+	}
+	dir, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	if _, err := pairing.Key(dir); err != nil {
+		if _, usbErr := pairing.USB(ctx); usbErr != nil {
+			fmt.Println("No phone is paired yet. Plug it in with USB debugging on and unlocked,")
+			fmt.Println("allow this computer on the phone, then run 'phone setup' again.")
+			return errors.New("the phone is not paired")
+		}
+		if err := pairing.Pair(ctx, dir, adapter); err != nil {
+			return err
+		}
+		fmt.Println("paired the phone")
+	}
+	if _, usbErr := pairing.USB(ctx); usbErr == nil {
+		if err := pairing.Prepare(ctx); err != nil {
+			fmt.Printf("prepared the phone for now, but could not make adb network-ready: %v\n", err)
+		} else {
+			fmt.Println("ready: adb listens until the phone restarts")
+		}
+	}
+	if !unlock.Saved(ctx) {
+		fmt.Println("Optional: run 'phone pin' to have the phone unlock when the panel opens.")
+	}
+	fmt.Println("done. Super+X opens or closes the phone.")
+	return nil
+}
+
+// Doctor reports what is missing or broken. It changes nothing.
+func Doctor(ctx context.Context) error {
+	failed := false
+	pass := func(ok bool, name, fix string) {
+		if ok {
+			fmt.Printf("ok    %s\n", name)
+		} else {
+			failed = true
+			fmt.Printf("FAIL  %s\n      %s\n", name, fix)
+		}
+	}
+	for _, t := range tools {
+		_, err := exec.LookPath(t.name)
+		pass(err == nil, "found "+t.name, "install "+t.pkg)
+	}
+	if _, err := executil.Sudo(ctx, "nmcli", "--version"); err == nil {
+		fmt.Println("ok    root commands allowed without a password")
+	} else {
+		failed = true
+		fmt.Println("FAIL  root commands need a password\n      run 'phone setup' to get the sudoers command")
+	}
+	enabled, _ := executil.Run(ctx, "systemctl", "--user", "is-enabled", "breadpair.service")
+	active, _ := executil.Run(ctx, "systemctl", "--user", "is-active", "breadpair.service")
+	pass(enabled.Code == 0, "background service enabled", "run 'phone setup'")
+	pass(active.Code == 0, "background service running", "systemctl --user enable --now breadpair.service")
+	dir, _ := state.Dir()
+	if _, err := pairing.Key(dir); err == nil {
+		fmt.Println("ok    phone paired")
+	} else {
+		pass(false, "phone paired", "plug in over USB and run 'phone pair'")
+	}
+	if unlock.Saved(ctx) {
+		fmt.Println("ok    PIN saved (unlocks on open, locks on close)")
+	} else {
+		fmt.Println("note  no PIN saved; run 'phone pin' to unlock automatically")
+	}
+	if s, err := daemon.Ask(daemon.Request{}); err != nil {
+		pass(false, "phone daemon answers", "systemctl --user restart breadpair.service")
+	} else if s.Connected {
+		fmt.Printf("ok    phone connected over Bluetooth, battery %d%%\n", s.Level)
+	} else {
+		fmt.Println("note  phone daemon is running, but the phone is not connected")
+	}
+	home, _ := os.UserHomeDir()
+	lib := filepath.Join(home, ".local/lib/breadpair")
+	_, scErr := os.Stat(filepath.Join(lib, "scrcpy"))
+	_, libErr := os.Stat(filepath.Join(lib, "libbreadpair_panel.so"))
+	pass(scErr == nil && libErr == nil, "patched scrcpy and Slint panel installed", "run panel/build.sh /path/to/scrcpy-5.1")
+	if out, err := executil.Output(ctx, "adb", "devices", "-l"); err == nil && strings.Contains(out, " usb:") {
+		if _, err := executil.Output(ctx, "adb", "shell", "pm", "path", "dev.breadway.breadpair"); err == nil {
+			fmt.Println("ok    companion app installed on the USB phone")
+		} else {
+			failed = true
+			fmt.Println("FAIL  companion app is not installed on the phone\n      cd android && make && adb install -r breadpair-companion.apk")
+		}
+	}
+	if failed {
+		return errors.New("something needs attention")
+	}
+	return nil
+}
+
+func unique(all []string) []string {
+	var out []string
+	for _, s := range all {
+		if !contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func contains(all []string, s string) bool {
+	for _, a := range all {
+		if a == s {
+			return true
+		}
+	}
+	return false
+}
+
+func installFile(src, dst string, mode os.FileMode) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if target, err := os.Stat(dst); err == nil && os.SameFile(info, target) {
+		return nil
+	}
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, raw, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}

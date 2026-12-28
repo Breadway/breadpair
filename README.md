@@ -1,185 +1,130 @@
 # breadpair
 
-`phone up` finds the CMF Phone 2 Pro over Bluetooth LE, brings up a Wi-Fi
-Direct group, waits for the phone to join, connects `adb`, and launches
-`scrcpy`. It does this without taking the laptop's normal Wi-Fi connection
-away.
+Phone control and notifications for BOS. The phone stays on its own Wi-Fi or
+mobile data, and the laptop talks to it over Bluetooth and a private Wi-Fi
+Direct link. No shared network is needed.
 
 ```
-phone up        # scan, group, adb, scrcpy
-phone down      # stop scrcpy, remove the group, give Wi-Fi back
-phone status
+Super+X              open or close the phone
+phone doctor         check what is missing or broken
+phone setup          install, pair and prepare
 ```
 
-The laptop is an Arch Linux Yoga Slim 7 (MT7925, `wlan0`). The phone runs
-Nothing OS. Nothing here needs root on the phone. The laptop side uses
-`sudo` for `wpa_supplicant`, `ip`, `nmcli`, and `ufw`.
+## What it does
 
-## What actually happens
+- **Phone panel**: a full-height strip on the right, on every workspace. It
+  opens immediately with a Slint progress screen in the pywal colors, then the
+  same window shows the live `scrcpy` video once the phone is unlocked. Press the
+  key again, or close the window, to cancel while it is connecting. Other windows move over for
+  it and back when it closes. Closing the panel locks the phone if `phone up`
+  unlocked it.
+- **Notifications**: phone notifications become `bread.phone.notification`
+  events. A Lua module chooses which apps pop up on the desktop. Tapping a
+  popup opens that notification's app on the phone and raises the phone panel.
+  Action buttons and reply fields appear where the phone app exposes them.
+- **Unlock**: with a saved PIN, opening unlocks the phone, and closing locks it.
+- **Bread events and commands**: `bread.phone.*` events and
+  `bread.command.phone.*` commands, plus a breadbar widget.
 
-The MT7925 can keep a station and a P2P group owner at the same time
-(`iw list`: managed <= 2, P2P-GO <= 1, channels <= 2). NetworkManager's own
-`wpa_supplicant` will not: `p2p_group_add` on it returns OK and the group is
-torn down a second later, because NetworkManager did not create it.
+## How it connects
 
-So `phone up` does this:
+1. `phone daemon` (a user service) advertises the link over Bluetooth LE at a
+   100 ms interval. The phone's companion waits for the paired laptop, which
+   works while the phone's screen is off.
+2. `phone up` asks the phone to join a Wi-Fi Direct group, preferring 5 GHz
+   (5180 or 5745 MHz, or the same channel as the current station, falling back
+   to 2.4 GHz). The phone gets a DHCP lease from the laptop.
+3. `adb` connects over that link and `scrcpy` opens the panel.
 
-1. Scans BLE for the companion service `8a6e1b10-7c4d-4e2a-9f31-b6d0a4c85e17`.
-2. Asks NetworkManager to let go of `wlan0` and starts its own
-   `wpa_supplicant` on it.
-3. Reconnects the saved WPA2 network on that supplicant and takes a DHCP
-   lease. The default route is installed at metric 600, so an existing
-   ethernet route stays preferred and Wi-Fi takes over when ethernet is gone.
-4. Starts a persistent group with `p2p_group_add freq=2437` and serves DHCP
-   on `192.168.49.0/24` with no gateway and no DNS, so the phone keeps its own
-   internet path.
-5. Writes the SSID, passphrase, and frequency to the companion over BLE. The
-   companion joins with group-owner intent 0, so the laptop stays the owner.
-6. Waits for the phone's DHCP lease, runs `adb connect`, then
-   `scrcpy --stay-awake --turn-screen-off`.
+The phone keeps its normal internet. The laptop's own Wi-Fi is taken over for
+the session and handed back on `phone down`, rejoining the same network it was
+on. When the laptop is only online through Wi-Fi, expect a short dropout on
+opening and closing.
 
-`phone down` kills scrcpy, disconnects adb, removes the group, stops
-dnsmasq, and sets `wlan0` managed again. NetworkManager reconnects whichever
-saved network it wants. Verified on this machine: the station held
-`192.168.1.106` and answered pings while the group was up, and `down` left
-`wlan0` connected.
+## Installation
 
-State, the supplicant config, and the group passphrase live in
-`~/.local/state/breadpair`, mode 600.
-
-## Laptop build
+Packages on BOS/Arch: `wpa_supplicant`, `dnsmasq`, `bluez`, `bluez-utils`,
+`iw`, `android-tools`, `scrcpy`, `libsecret`, `libnotify`, `zenity`, `ufw`,
+`go`, `ufw`.
 
 ```
-cd ~/Projects/breadpair
 go build -o phone ./cmd/phone
-sudo install -m 755 phone /usr/local/bin/phone
+phone setup
 ```
 
-Packages: `wpa_supplicant`, `dnsmasq`, `bluez`, `bluez-utils`, `android-tools`,
-`scrcpy`, `go`, `ufw`.
+`phone setup` installs `~/.local/bin/phone`, the icon, and the user service,
+and prints the one `sudo install` command for `/etc/sudoers.d/breadpair` (from
+`dist/sudoers.d-breadpair`, adjusted to the phone binary path) if needed.
 
-### sudo
-
-`phone` runs as the user and calls `sudo -n`. Install the drop-in:
-
-```
-sudo install -m 440 dist/sudoers.d-breadpair /etc/sudoers.d/breadpair
-sudo visudo -cf /etc/sudoers.d/breadpair
-```
-
-The commands it allows are `wpa_supplicant`, `wpa_cli`, `ip`, `iw`, `nmcli`,
-`dnsmasq`, `ufw`, and the `phone dhcp4` helper. The DHCP client port is held
-by NetworkManager for the ethernet lease, so the helper sends DHCP through a
-raw packet socket, which is why it runs as root.
-
-### Flags
+The panel uses a patched `scrcpy` so the Slint loading screen and the video
+share one window. Build it once from a scrcpy 5.1 source checkout:
 
 ```
-phone up -ssid 'NetComm 4887'   # reconnect this saved network
-phone up -skip-ble              # bring the group up without scanning
-phone up -no-scrcpy             # stop once adb is connected
-phone up -iface wlan0 -adapter hci0
-phone up -ble-timeout 25s -join-timeout 90s -adb-timeout 40s
+panel/build.sh /path/to/scrcpy-5.1
 ```
 
-`-ssid` defaults to the first saved WPA2 network that associates. Only
-`key-mgmt=wpa-psk` profiles are read. Enterprise networks are not handled.
+This installs `~/.local/lib/breadpair/scrcpy` and `libbreadpair_panel.so`.
 
-## Phone setup, once
+Phone setup, once:
+1. `make -C android && adb install -r android/breadpair-companion.apk`.
+2. Enable Developer options and USB debugging, plug in, allow this computer.
+3. `phone pair` shares the key, grants the companion's permissions and turns
+   on its notification listener. `phone setup` does this for you when the phone
+   is on USB.
+4. Optional: `phone pin` saves the unlock PIN in the keyring (`phone pin
+   forget` removes it). The PIN is only tried once and removed if it fails.
 
-1. Install the companion. The SDK already at `~/Android` is enough; there is
-   no Gradle project.
+After the phone restarts, plug it in and run `phone prepare` once. That makes
+`adb` listen on port 5555 until the next restart. Unknown computers still need
+approval on the phone.
 
-   ```
-   cd android
-   make
-   adb install -r breadpair-companion.apk
-   ```
+The notification popup policy lives in `~/.config/bread/modules/phone-notifications.lua`.
+The breadbar widget example is `examples/phone-widget.lua`.
 
-   `make` signs with a keystore it creates at
-   `~/.local/share/breadpair/debug.keystore`.
+## Commands
 
-2. Developer options, then Wireless debugging. Pair the laptop once:
-   `adb pair <ip>:<pairing-port> <code>`. That dialog cannot be automated,
-   and breadpair does not try. After that, `adb connect` works until the
-   pairing is revoked.
+```
+phone up             open the panel
+phone down           close the panel, lock the phone, hand Wi-Fi back
+phone toggle         up or down (used by Super+X)
+phone status         state of the link and panel
+phone daemon         Bluetooth link, bread events, notifications (user service)
+phone doctor         check tools, service, pairing, phone
+phone setup          install the service, pair and prepare
+phone pair           share the link key over USB, once
+phone pin [forget]   save or remove the unlock PIN
+phone prepare        over USB, after each phone restart
+```
 
-3. Open breadpair, tap Arm, accept the permissions, and tap Allow background
-   use. That asks Nothing OS to stop freezing the app. The permissions are
-   Bluetooth advertise and connect, nearby Wi-Fi devices, notifications, and
-   fine location. Location is requested because Wi-Fi Direct still demands it
-   on this API level even though the app never reads a position.
+## Limitations
 
-4. Leave Wireless debugging on. The companion shows whether it is advertising
-   and whether it has joined the group.
-
-Then `phone up` from the laptop.
-
-## Screen off
-
-`phone up` is meant to be run with the phone locked and the screen off. The
-companion has no activity on screen while it works. Arm it once, then the
-process that keeps running is a foreground service, which is Android's
-mechanism for work that must outlive the display. While it is armed it holds
-two locks:
-
-- a partial wake lock, so the CPU stays scheduled with the screen off
-- a Wi-Fi lock in high-performance mode, so the driver does not sleep the
-  radio when the display goes dark
-
-The second one is the part that matters for Wi-Fi Direct. Android's default
-is to power-save the radio as soon as the screen turns off, and a
-power-saving radio drops the P2P group and stops answering DHCP. The lock
-prevents that. BLE advertising also continues, because the CPU is awake to
-service it.
-
-Nothing in the companion turns the screen on. `scrcpy --turn-screen-off`
-switches the panel off again after it connects, so picking the phone up
-mid-session does not leave it lit.
-
-What it still cannot promise:
-
-- Nothing OS can freeze even a foreground service after a long idle. The
-  battery-unrestricted exemption is the mitigation, and the app asks for it.
-  If `phone up` stops finding the phone, open the app once so the process is
-  restarted.
-- Force-stopping the app, or swiping it away on a build that ignores the
-  foreground service, ends the session.
-- Wireless debugging is a Developer options feature. Android disables it
-  after a reboot until the phone is unlocked once. There is no way around
-  that without root.
-- The first `adb` authorisation is a prompt on the phone. It is remembered
-  after that.
+- Wi-Fi Direct shares the laptop's Wi-Fi card with your normal Wi-Fi. On one
+  channel only (2.4 GHz, or 5 GHz on a channel that allows a group owner), the
+  link works but is slower than on ethernet.
+- On a DFS 5 GHz channel (as `NCC` was), the laptop can join the Wi-Fi but
+  cannot start a group there; it falls back to another channel.
+- Wireless debugging does not start by itself after a phone restart.
+- Notification replies need `zenity` on the laptop. Sensitive notifications such
+  as some one-time codes may be hidden by Android until the phone is unlocked.
+- The phone app can be frozen by aggressive battery saving. Keep its battery
+  use unrestricted.
 
 ## Layout
 
 ```
-cmd/phone              the binary
-internal/protocol      the BLE payload and credential bytes
-internal/ble           bluetoothctl scan and credential write
-internal/wifi          wpa_supplicant, station, group, dnsmasq
-internal/dhcp4         the raw DHCPv4 client for the station
-internal/session       up, down, status
-internal/state         ~/.local/state/breadpair/session.json
-android                the companion, built with aapt2 and d8
+cmd/phone                 the binary
+internal/daemon           Bluetooth link, bread events and commands, desktop show
+internal/notify           org.freedesktop.Notifications mapping
+internal/session          up/down, scrcpy, Wi-Fi restore
+internal/wifi             wpa_supplicant, Wi-Fi Direct group, firewall
+internal/ble              BlueZ GATT peripheral and advertisement
+internal/link             encrypted messages (AES-GCM, shared with Link.java)
+internal/unlock           PIN unlock through the lock screen
+internal/pairing          USB pairing and adb prepare
+internal/setup            phone setup and doctor
+internal/panel            the single-window loader and patched scrcpy launch
+panel/                    Slint loading screen, C glue and scrcpy patch
+android                   companion app, built with aapt2 and d8
+examples/                 bread Lua modules
+dist/                     user service and sudoers drop-in
 ```
-
-The credential written to the control characteristic is version, SSID length,
-SSID, passphrase length, passphrase, frequency as a little-endian uint16. The
-advertisement payload is `BP`, version, flags, adb port, and the phone's P2P
-device address when it knows one.
-
-## Limitations
-
-- The group is pinned to channel 6 (2437 MHz). The station may associate on
-  another channel; the MT7925 allows two channels at once. A card that does
-  not will fail `p2p_group_add`, and the error names that step.
-- `phone up` is idempotent only while its own session is alive. A leftover
-  `wpa_supplicant` from the old manual flow (the one that left `wlan0`
-  unmanaged) has to be stopped first, or `phone up` reports the interface as
-  unmanaged and stops.
-- BLE credential delivery depends on the companion process running. With
-  `-skip-ble` the group still comes up and the phone can join from the Wi-Fi
-  Direct UI, but nothing types the passphrase for it.
-- ufw on this machine drops the group subnet. `phone up` adds an allow rule
-  for the group interface and `down` removes it.

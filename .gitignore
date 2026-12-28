@@ -1,4 +1,4 @@
-phone
+/phone
 android/*.apk
 android/gen
 android/classes
@@ -9,3 +9,4 @@ android/aligned.apk
 android/linked.apk
 android/compiled.zip
 android/classes.list
+/panel/target

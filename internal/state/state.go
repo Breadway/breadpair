@@ -41,6 +41,7 @@ type Session struct {
 	ScrcpyPID int    `json:"scrcpy_pid,omitempty"`
 	ADBSerial string `json:"adb_serial,omitempty"`
 	PhoneIP   string `json:"phone_ip,omitempty"`
+	Unlocked  bool   `json:"unlocked,omitempty"`
 }
 
 // Dir is ~/.local/state/breadpair, created on demand.

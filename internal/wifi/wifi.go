@@ -11,6 +11,7 @@ package wifi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,14 +29,21 @@ import (
 )
 
 const (
-	ctrlDir    = "/run/wpa_supplicant"
+	// Not /run/wpa_supplicant: NetworkManager's supplicant can leave a dead
+	// socket there, and wpa_cli waits ten seconds for one to answer.
+	ctrlDir    = "/run/breadpair"
 	groupNet   = "192.168.49.0/24"
 	groupIP    = "192.168.49.1/24"
 	dhcpFirst  = "192.168.49.10"
 	dhcpLast   = "192.168.49.50"
 	listenChan = 6
-	frequency  = 2437
+	stationTry = 8 * time.Second
+	hintTry    = 3 * time.Second
 )
+
+// frequencies are tried in order. The 5 GHz ones allow 80 MHz and need no
+// radar detection.
+var frequencies = []int{5180, 5745, 2437}
 
 // Group is the running P2P group owner.
 type Group struct {
@@ -83,6 +92,9 @@ type Config struct {
 	// KeepStation reports whether the station was already connected when the
 	// session started. The route metric is chosen from it.
 	HadDefaultRoute bool
+	// OnGroup is called as soon as the group is up, so the phone can start
+	// joining while the addresses are still being set up.
+	OnGroup func(*Group)
 }
 
 // Up starts the supplicant, the station, and the group. On any failure it
@@ -106,40 +118,79 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 		}
 	}()
 
+	// Taking the card while it is still connecting would lose that network.
+	if err = waitSettled(ctx, cfg.StationIface, 25*time.Second); err != nil {
+		return nil, err
+	}
+	// Only a network that was in use is reconnected. Trying every saved one
+	// would delay the phone for nothing when the laptop is on ethernet.
+	current, freq := currentLink(ctx, cfg.StationIface)
+	if cfg.StationSSID == "" {
+		cfg.StationSSID = current
+	} else if cfg.StationSSID != current {
+		freq = 0
+	}
+	// Set first: a failure part way through unmanaging still has to be undone.
+	s.OwnedWLAN = true
 	if err = takeInterface(ctx, cfg.StationIface); err != nil {
 		return nil, err
 	}
-	s.OwnedWLAN = true
-	// NetworkManager keeps the control socket and the DHCP client port for a
-	// moment after it reports the interface unmanaged. Starting earlier makes
-	// wpa_supplicant refuse the socket, and the DHCP client fail with
-	// "address already in use".
-	waitSocketGone(ctx, cfg.StationIface, 8*time.Second)
-	waitPortFree(ctx, 68, 8*time.Second)
 
 	if err = writeConf(s.ConfPath); err != nil {
 		return nil, err
 	}
-	if err = startSupplicant(ctx, s); err != nil {
+	if err = startSupplicant(context.WithoutCancel(ctx), s); err != nil {
 		return nil, err
 	}
 
 	// The station is best effort. Ethernet may already be the default route,
 	// and a missing saved network must not block the phone session.
-	if st, stErr := connectStation(ctx, s, cfg); stErr != nil {
-		fmt.Fprintf(os.Stderr, "phone: station not reconnected: %v\n", stErr)
-		fmt.Fprintf(os.Stderr, "phone: the Wi-Fi Direct group will still come up; internet stays on the existing default route\n")
+	type result struct {
+		station *Station
+		err     error
+	}
+	var leased chan result
+	var stErr error
+	stationFreq := 0
+	if cfg.StationSSID == "" {
+		fmt.Fprintln(os.Stderr, "phone: Wi-Fi was not connected, so only the direct link is started")
 	} else {
-		s.Station = st
+		// Recorded before anything can fail, so that down returns to it.
+		s.Station = &Station{SSID: cfg.StationSSID}
+		stErr = associate(ctx, s, cfg.StationSSID, freq)
+	}
+	if cfg.StationSSID != "" && stErr == nil {
+		stationFreq = stationFrequency(ctx, s)
+		leased = make(chan result, 1)
+		go func() {
+			st, err := addressStation(ctx, s, cfg)
+			leased <- result{st, err}
+		}()
 	}
 
-	g, err := startGroup(ctx, s)
+	g, err := startGroup(ctx, s, stationFreq)
+	if err == nil {
+		s.Group = g
+		if cfg.OnGroup != nil {
+			cfg.OnGroup(g)
+		}
+		err = configureGroup(context.WithoutCancel(ctx), s)
+	}
+	if leased != nil {
+		r := <-leased
+		if stErr = r.err; stErr == nil {
+			s.Station = r.station
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	s.Group = g
-	if err = configureGroup(ctx, s); err != nil {
+	if stErr != nil && !cfg.HadDefaultRoute {
+		err = fmt.Errorf("could not stay on %q, which is the only way online: %w", cfg.StationSSID, stErr)
 		return nil, err
+	}
+	if stErr != nil {
+		fmt.Fprintf(os.Stderr, "phone: station not reconnected: %v\n", stErr)
 	}
 	return s, nil
 }
@@ -157,27 +208,48 @@ func Down(ctx context.Context, s *Session) error {
 		}
 	}
 
-	if s.Group != nil && s.Group.Iface != "" {
+	// After a reboot NetworkManager has the card again, and clearing its
+	// address would cut a working connection.
+	ours := deviceState(ctx, s.StationIface) == "unmanaged"
+	running := isProcess(s.SupplicantPID, "wpa_supplicant")
+
+	if running && s.Group != nil && s.Group.Iface != "" {
 		_, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", "p2p-dev-"+s.StationIface, "p2p_group_remove", s.Group.Iface)
 		note(err)
 	}
-	if s.DHCPPid > 0 {
+	if isProcess(s.DHCPPid, "dnsmasq") {
 		_, _ = executil.Sudo(ctx, "kill", fmt.Sprint(s.DHCPPid))
 	}
 	if s.UFWAdded && s.Group != nil {
 		_, _ = executil.Sudo(ctx, "ufw", "delete", "allow", "in", "on", s.Group.Iface)
 	}
-	if s.Station != nil && s.Station.Created && s.Station.Router != "" {
+	if ours && s.Station != nil && s.Station.Created && s.Station.Router != "" {
 		_, _ = executil.Sudo(ctx, "ip", "route", "del", "default", "via", s.Station.Router, "dev", s.StationIface)
 	}
-	if s.SupplicantPID > 0 {
+	if running {
 		_, _ = executil.Sudo(ctx, "kill", fmt.Sprint(s.SupplicantPID))
 		time.Sleep(300 * time.Millisecond)
 	}
-	_, _ = executil.Sudo(ctx, "ip", "addr", "flush", "dev", s.StationIface)
+	if ours {
+		_, _ = executil.Sudo(ctx, "ip", "addr", "flush", "dev", s.StationIface)
+	}
 	if s.OwnedWLAN {
 		if _, err := executil.Sudo(ctx, "nmcli", "device", "set", s.StationIface, "managed", "yes"); err != nil {
 			note(fmt.Errorf("hand %s back to NetworkManager: %w", s.StationIface, err))
+		} else if s.Station != nil && s.Station.SSID != "" {
+			// Go back to the same network, not whichever one NetworkManager
+			// happens to choose first.
+			// It refuses until it has noticed the card is free again.
+			for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+				if st := deviceState(ctx, s.StationIface); st != "unmanaged" && st != "unavailable" {
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			_, err := executil.Sudo(ctx, "nmcli", "--wait", "15", "connection", "up", s.Station.SSID, "ifname", s.StationIface)
+			if err != nil {
+				note(fmt.Errorf("reconnect %q: %w", s.Station.SSID, err))
+			}
 		}
 	}
 	if len(problems) > 0 {
@@ -186,35 +258,44 @@ func Down(ctx context.Context, s *Session) error {
 	return nil
 }
 
-func waitSocketGone(ctx context.Context, iface string, d time.Duration) {
-	path := filepath.Join(ctrlDir, iface)
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return
-		}
-		// A socket whose supplicant is gone answers nothing. Remove it so the
-		// new one can bind.
-		if _, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", iface, "ping"); err != nil {
-			_, _ = executil.Sudo(ctx, "rm", "-f", path)
-			return
-		}
-		time.Sleep(300 * time.Millisecond)
+func deviceState(ctx context.Context, iface string) string {
+	out, err := executil.Output(ctx, "nmcli", "-t", "-f", "DEVICE,STATE", "device", "status")
+	if err != nil {
+		return ""
 	}
-	_, _ = executil.Sudo(ctx, "rm", "-f", path)
+	return stateOf(out, iface)
 }
 
-func waitPortFree(ctx context.Context, port int, d time.Duration) {
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		res, err := executil.Sudo(ctx, "ss", "-uln", fmt.Sprintf("( sport = %d )", port))
-		// ss prints a header even when nothing matches, and exits 0.
-		busy := err == nil && strings.Contains(res.Stdout, fmt.Sprintf(":%d", port))
-		if !busy {
-			return
+func stateOf(devices, iface string) string {
+	for _, line := range strings.Split(devices, "\n") {
+		if state, ok := strings.CutPrefix(line, iface+":"); ok {
+			return state
 		}
-		time.Sleep(300 * time.Millisecond)
 	}
+	return ""
+}
+
+func waitSettled(ctx context.Context, iface string, d time.Duration) error {
+	for deadline := time.Now().Add(d); strings.HasPrefix(deviceState(ctx, iface), "connecting"); {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s is still connecting to a network; try again once it has", iface)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+// isProcess guards against a saved pid that now belongs to something else.
+func isProcess(pid int, name string) bool {
+	if pid <= 0 {
+		return false
+	}
+	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	return err == nil && strings.TrimSpace(string(comm)) == name
 }
 
 func takeInterface(ctx context.Context, iface string) error {
@@ -229,7 +310,7 @@ func takeInterface(ctx context.Context, iface string) error {
 		if err == nil && strings.Contains(out, iface+":unmanaged") {
 			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("%s did not become unmanaged within 5s", iface)
 }
@@ -241,17 +322,20 @@ device_name=breadpair
 device_type=1-0050F204-1
 config_methods=virtual_push_button keypad
 p2p_go_intent=15
+p2p_go_ht40=1
+p2p_go_vht=1
 country=AU
 p2p_listen_reg_class=81
 p2p_listen_channel=%d
-p2p_oper_reg_class=81
-p2p_oper_channel=%d
-`, ctrlDir, listenChan, listenChan)
+`, ctrlDir, listenChan)
 	return os.WriteFile(path, []byte(body), 0o600)
 }
 
 func startSupplicant(ctx context.Context, s *Session) error {
-	_ = os.Remove(filepath.Join(ctrlDir, s.StationIface))
+	// Sockets left by a crash would be taken for the new group.
+	if _, err := executil.Sudo(ctx, "rm", "-rf", ctrlDir); err != nil {
+		return err
+	}
 	if _, err := executil.Sudo(ctx, "mkdir", "-p", ctrlDir); err != nil {
 		return err
 	}
@@ -291,71 +375,58 @@ func startSupplicant(ctx context.Context, s *Session) error {
 
 func waitCtrl(ctx context.Context, iface string) error {
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if _, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", iface, "ping"); err == nil {
 			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("wpa_supplicant control socket for %s never appeared", iface)
 }
 
-func connectStation(ctx context.Context, s *Session, cfg Config) (*Station, error) {
+// associate joins the saved network. The channel it was just on is tried
+// first, because scanning every channel costs seconds.
+func associate(ctx context.Context, s *Session, ssid string, freq int) error {
 	saved, err := savedNetworks(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if cfg.StationSSID != "" {
-		var filtered []SavedNetwork
-		for _, n := range saved {
-			if n.SSID == cfg.StationSSID {
-				filtered = append(filtered, n)
+	i := slices.IndexFunc(saved, func(n SavedNetwork) bool { return n.SSID == ssid })
+	if i < 0 {
+		return fmt.Errorf("no saved WPA-PSK network")
+	}
+	hints := []int{0}
+	if freq > 0 {
+		hints = []int{freq, 0}
+	}
+	for _, hint := range hints {
+		_, _ = cli(ctx, s.StationIface, "remove_network", "all")
+		out, err := cli(ctx, s.StationIface, "add_network")
+		if err != nil {
+			return err
+		}
+		id := strings.TrimSpace(out)
+		settings := [][2]string{{"ssid", quote(ssid)}, {"psk", quote(saved[i].PSK)}, {"scan_ssid", "1"}}
+		wait := stationTry
+		if hint > 0 {
+			settings = append(settings, [2]string{"scan_freq", fmt.Sprint(hint)})
+			wait = hintTry
+		}
+		for _, kv := range settings {
+			if _, err := cli(ctx, s.StationIface, "set_network", id, kv[0], kv[1]); err != nil {
+				return err
 			}
 		}
-		saved = filtered
-	}
-	if len(saved) == 0 {
-		return nil, fmt.Errorf("no saved WPA-PSK network")
-	}
-
-	// One network block, enabled only while it is being tried. Enabling all of
-	// them lets wpa_supplicant roam onto a different saved SSID than the one
-	// select_network names.
-	var connected *SavedNetwork
-	for i, n := range saved {
-		id := fmt.Sprint(i)
-		if _, err := cli(ctx, s.StationIface, "add_network"); err != nil {
-			return nil, err
-		}
-		if _, err := cli(ctx, s.StationIface, "set_network", id, "ssid", quote(n.SSID)); err != nil {
-			return nil, err
-		}
-		if _, err := cli(ctx, s.StationIface, "set_network", id, "psk", quote(n.PSK)); err != nil {
-			return nil, err
-		}
-		if _, err := cli(ctx, s.StationIface, "set_network", id, "scan_ssid", "1"); err != nil {
-			return nil, err
-		}
-		_, _ = cli(ctx, s.StationIface, "disable_network", id)
-	}
-	_, _ = cli(ctx, s.StationIface, "scan")
-	time.Sleep(2 * time.Second)
-	for i := range saved {
-		id := fmt.Sprint(i)
 		_, _ = cli(ctx, s.StationIface, "select_network", id)
-		if waitState(ctx, s.StationIface, "COMPLETED", 8*time.Second) {
-			got, _ := cli(ctx, s.StationIface, "status")
-			if strings.Contains(got, "ssid="+saved[i].SSID+"\n") || strings.Contains(got, "ssid="+saved[i].SSID) {
-				connected = &saved[i]
-				break
-			}
+		if waitState(ctx, s.StationIface, "COMPLETED", wait) {
+			return nil
 		}
-		_, _ = cli(ctx, s.StationIface, "disable_network", id)
 	}
-	if connected == nil {
-		return nil, fmt.Errorf("none of the %d saved networks associated", len(saved))
-	}
+	return fmt.Errorf("%q did not associate", ssid)
+}
 
+// addressStation takes a DHCP lease on the associated station and routes it.
+func addressStation(ctx context.Context, s *Session, cfg Config) (*Station, error) {
 	lease, err := acquireAsRoot(ctx, s.StationIface)
 	if err != nil {
 		return nil, err
@@ -364,7 +435,7 @@ func connectStation(ctx context.Context, s *Session, cfg Config) (*Station, erro
 	if _, err := executil.Sudo(ctx, "ip", "addr", "replace", fmt.Sprintf("%s/%d", lease.IP, prefix), "dev", s.StationIface); err != nil {
 		return nil, fmt.Errorf("assign station address: %w", err)
 	}
-	st := &Station{SSID: connected.SSID, IP: lease.IP.String(), Router: lease.Router.String()}
+	st := &Station{SSID: cfg.StationSSID, IP: lease.IP.String(), Router: lease.Router.String()}
 	if lease.Router != nil {
 		// Sit behind the existing default route. When ethernet is up the
 		// station is a hot spare; when it is the only link, metric 600 still
@@ -381,7 +452,76 @@ func connectStation(ctx context.Context, s *Session, cfg Config) (*Station, erro
 	return st, nil
 }
 
-func startGroup(ctx context.Context, s *Session) (*Group, error) {
+// currentLink is the network and channel in use, or "" and 0.
+func currentLink(ctx context.Context, iface string) (string, int) {
+	out, err := executil.Output(ctx, "iw", "dev", iface, "link")
+	if err != nil {
+		return "", 0
+	}
+	return parseLink(out)
+}
+
+func parseLink(out string) (ssid string, freq int) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "SSID: "); ok {
+			ssid = v
+		}
+		if v, ok := strings.CutPrefix(line, "freq: "); ok {
+			fmt.Sscanf(v, "%d", &freq)
+		}
+	}
+	return ssid, freq
+}
+
+func startGroup(ctx context.Context, s *Session, station int) (*Group, error) {
+	var last error
+	for _, f := range groupFrequencies(station) {
+		g, err := startGroupOn(ctx, s, f)
+		if err == nil {
+			return g, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		last = fmt.Errorf("%d MHz: %w", f, err)
+		fmt.Fprintf(os.Stderr, "phone: %v\n", last)
+	}
+	return nil, last
+}
+
+// groupFrequencies puts the station's own channel first. The card has one
+// radio, and the phone does not join a group on another channel while the
+// station keeps it busy.
+func groupFrequencies(station int) []int {
+	if station == 0 {
+		return frequencies
+	}
+	out := []int{station}
+	for _, f := range frequencies {
+		if f != station {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func stationFrequency(ctx context.Context, s *Session) int {
+	status, err := cli(ctx, s.StationIface, "status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(status, "\n") {
+		if v, ok := strings.CutPrefix(line, "freq="); ok {
+			var f int
+			fmt.Sscanf(v, "%d", &f)
+			return f
+		}
+	}
+	return 0
+}
+
+func startGroupOn(ctx context.Context, s *Session, frequency int) (*Group, error) {
 	dev := "p2p-dev-" + s.StationIface
 	if err := waitCtrl(ctx, dev); err != nil {
 		return nil, fmt.Errorf("p2p device interface: %w", err)
@@ -401,7 +541,7 @@ func startGroup(ctx context.Context, s *Session) (*Group, error) {
 			}
 		}
 		if iface == "" {
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 		}
 	}
 	if iface == "" {
@@ -455,6 +595,9 @@ dhcp-option=3
 dhcp-option=6
 port=0
 no-resolv
+no-ping
+dhcp-authoritative
+dhcp-rapid-commit
 log-dhcp
 `, g.Iface, "192.168.49.1", dhcpFirst, dhcpLast)
 	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
@@ -464,6 +607,11 @@ log-dhcp
 	pidFile := filepath.Join(runDir, "dnsmasq.pid")
 	leaseFile := filepath.Join(runDir, "dnsmasq.leases")
 	logFile := filepath.Join(runDir, "dnsmasq.log")
+	// The phone's address changes with every group, so an old lease would be
+	// taken for this one.
+	if _, err := executil.Sudo(ctx, "rm", "-f", leaseFile); err != nil {
+		return err
+	}
 	// dnsmasq drops to nobody and has to create both files itself.
 	if _, err := executil.Sudo(ctx, "touch", leaseFile, logFile); err != nil {
 		return err
@@ -480,40 +628,43 @@ log-dhcp
 		fmt.Sscanf(strings.TrimSpace(raw.Stdout), "%d", &s.DHCPPid)
 	}
 	// ufw drops the subnet otherwise. The rule is removed on the way down.
-	if _, err := executil.Run(ctx, "ufw", "status"); err == nil {
-		if _, err := executil.Sudo(ctx, "ufw", "allow", "in", "on", g.Iface, "comment", "breadpair"); err == nil {
-			s.UFWAdded = true
+	if executil.Look("ufw") == nil {
+		if _, err := executil.Sudo(ctx, "ufw", "allow", "in", "on", g.Iface, "comment", "breadpair"); err != nil {
+			return fmt.Errorf("open the firewall for %s: %w", g.Iface, err)
 		}
+		s.UFWAdded = true
 	}
 	return nil
 }
 
-// WaitForLease polls the dnsmasq lease file until a client appears. The file
-// is owned by nobody, so it is read through sudo.
-func WaitForLease(ctx context.Context, stateDir string, timeout time.Duration) (net.IP, net.HardwareAddr, error) {
+// WaitForLease polls the dnsmasq lease file until a client appears.
+func WaitForLease(ctx context.Context, stateDir, iface string, timeout time.Duration) (net.IP, net.HardwareAddr, error) {
 	path := filepath.Join(stateDir, "dnsmasq.leases")
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		ip, mac, err := newestLease(ctx, path)
+		if _, err := net.InterfaceByName(iface); err != nil {
+			return nil, nil, fmt.Errorf("the direct link was closed while the phone was joining; did 'phone down' run?")
+		}
+		ip, mac, err := newestLease(path)
 		if err == nil {
 			return ip, mac, nil
 		}
-		time.Sleep(time.Second)
+		time.Sleep(50 * time.Millisecond)
 	}
 	return nil, nil, fmt.Errorf("no phone took a DHCP lease on the group within %s", timeout)
 }
 
-func newestLease(ctx context.Context, path string) (net.IP, net.HardwareAddr, error) {
-	res, err := executil.Sudo(ctx, "cat", path)
+func newestLease(path string) (net.IP, net.HardwareAddr, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	var ip net.IP
 	var mac net.HardwareAddr
-	sc := bufio.NewScanner(strings.NewReader(res.Stdout))
+	sc := bufio.NewScanner(bytes.NewReader(raw))
 	for sc.Scan() {
 		// <expiry> <mac> <ip> <hostname> <id>
 		fields := strings.Fields(sc.Text())
@@ -548,27 +699,28 @@ func savedNetworks(ctx context.Context) ([]SavedNetwork, error) {
 	}
 	var files []string
 	for _, line := range strings.Split(out.Stdout, "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" {
+		if line = strings.TrimSpace(line); line != "" {
 			files = append(files, line)
 		}
 	}
-	return parseProfiles(ctx, files)
+	if len(files) == 0 {
+		return nil, nil
+	}
+	// One read for all of them: a sudo per profile adds up.
+	raw, err := executil.Sudo(ctx, append([]string{"cat"}, files...)...)
+	if err != nil {
+		return nil, fmt.Errorf("read saved networks: %w", err)
+	}
+	return parseProfiles(raw.Stdout), nil
 }
 
-func parseProfiles(ctx context.Context, files []string) ([]SavedNetwork, error) {
+// parseProfiles reads concatenated keyfiles. Each has a [connection] section.
+func parseProfiles(all string) []SavedNetwork {
 	var nets []SavedNetwork
 	seen := map[string]bool{}
-	for _, f := range files {
-		if !strings.HasSuffix(f, ".nmconnection") {
-			continue
-		}
-		raw, err := executil.Sudo(ctx, "cat", f)
-		if err != nil {
-			continue
-		}
+	for _, profile := range strings.Split(all, "[connection]") {
 		var ssid, psk, mgmt string
-		for _, line := range strings.Split(raw.Stdout, "\n") {
+		for _, line := range strings.Split(profile, "\n") {
 			k, v, ok := strings.Cut(line, "=")
 			if !ok {
 				continue
@@ -588,7 +740,7 @@ func parseProfiles(ctx context.Context, files []string) ([]SavedNetwork, error) 
 		seen[ssid] = true
 		nets = append(nets, SavedNetwork{SSID: ssid, PSK: psk})
 	}
-	return nets, nil
+	return nets
 }
 
 func cli(ctx context.Context, iface string, args ...string) (string, error) {
@@ -604,12 +756,12 @@ func cli(ctx context.Context, iface string, args ...string) (string, error) {
 
 func waitState(ctx context.Context, iface, want string, d time.Duration) bool {
 	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		out, err := cli(ctx, iface, "status")
 		if err == nil && strings.Contains(out, "wpa_state="+want) {
 			return true
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	return false
 }

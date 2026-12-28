@@ -89,7 +89,9 @@ public class MainActivity extends Activity {
         sb.append(pm.isIgnoringBatteryOptimizations(getPackageName())
                 ? "Battery use is unrestricted.\n"
                 : "Battery optimisation is still on. Tap Allow background use, or the phone will freeze this app while it sleeps.\n");
-        sb.append("Wireless debugging has to be switched on, and the laptop paired once, before scrcpy can connect.");
+        sb.append(PairProvider.key(this) == null
+                ? "Not paired. Plug in and run phone pair on the laptop."
+                : "Paired. After the phone restarts, plug in once and run phone prepare.");
         detail.setText(sb.toString());
     }
 
@@ -114,7 +116,6 @@ public class MainActivity extends Activity {
     private String[] needed() {
         if (Build.VERSION.SDK_INT >= 33) {
             return new String[]{
-                    Manifest.permission.BLUETOOTH_ADVERTISE,
                     Manifest.permission.BLUETOOTH_CONNECT,
                     Manifest.permission.NEARBY_WIFI_DEVICES,
                     Manifest.permission.POST_NOTIFICATIONS,
@@ -122,7 +123,6 @@ public class MainActivity extends Activity {
             };
         }
         return new String[]{
-                Manifest.permission.BLUETOOTH_ADVERTISE,
                 Manifest.permission.BLUETOOTH_CONNECT,
                 Manifest.permission.ACCESS_FINE_LOCATION
         };
