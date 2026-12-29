@@ -22,8 +22,8 @@ use std::{
 };
 
 use audio::AudioSink;
-use control::VideoSize;
 use input::Input;
+use video::Picture;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -68,12 +68,18 @@ impl Fifo {
             match self.file.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => self.pending.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => break,
+                Err(e)
+                    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted =>
+                {
+                    break;
+                }
                 Err(_) => break,
             }
         }
         while let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
-            let line = String::from_utf8_lossy(&self.pending[..pos]).trim().to_string();
+            let line = String::from_utf8_lossy(&self.pending[..pos])
+                .trim()
+                .to_string();
             self.pending.drain(..=pos);
             if line.is_empty() {
                 continue;
@@ -138,6 +144,44 @@ fn sdl_error() -> String {
     }
 }
 
+/// A streaming YUV texture in the frame's own colour space.
+unsafe fn video_texture(
+    renderer: *mut ffi::SDL_Renderer,
+    picture: Picture,
+) -> *mut ffi::SDL_Texture {
+    let colorspace = match (picture.bt709, picture.full_range) {
+        (false, false) => ffi::SDL_Colorspace_SDL_COLORSPACE_BT601_LIMITED,
+        (false, true) => ffi::SDL_Colorspace_SDL_COLORSPACE_BT601_FULL,
+        (true, false) => ffi::SDL_Colorspace_SDL_COLORSPACE_BT709_LIMITED,
+        (true, true) => ffi::SDL_Colorspace_SDL_COLORSPACE_BT709_FULL,
+    };
+    unsafe {
+        let props = ffi::SDL_CreateProperties();
+        let set = |name: &std::ffi::CStr, value: i64| {
+            ffi::SDL_SetNumberProperty(props, name.as_ptr(), value);
+        };
+        set(c"SDL.texture.create.colorspace", colorspace as i64);
+        let format = if picture.nv12 {
+            ffi::SDL_PixelFormat_SDL_PIXELFORMAT_NV12
+        } else {
+            ffi::SDL_PixelFormat_SDL_PIXELFORMAT_IYUV
+        };
+        set(c"SDL.texture.create.format", format as i64);
+        set(
+            c"SDL.texture.create.access",
+            ffi::SDL_TextureAccess_SDL_TEXTUREACCESS_STREAMING as i64,
+        );
+        set(c"SDL.texture.create.width", picture.size.width as i64);
+        set(c"SDL.texture.create.height", picture.size.height as i64);
+        let texture = ffi::SDL_CreateTextureWithProperties(renderer, props);
+        ffi::SDL_DestroyProperties(props);
+        if !texture.is_null() {
+            ffi::SDL_SetTextureScaleMode(texture, ffi::SDL_ScaleMode_SDL_SCALEMODE_LINEAR);
+        }
+        texture
+    }
+}
+
 fn main() {
     unsafe {
         signal(2, on_signal); // SIGINT
@@ -155,7 +199,8 @@ fn main() {
 
 fn run() -> Result<i32, String> {
     let args = parse_args();
-    let fifo_path = env::var("BREADPAIR_CONTROL").map_err(|_| "BREADPAIR_CONTROL is not set".to_string())?;
+    let fifo_path =
+        env::var("BREADPAIR_CONTROL").map_err(|_| "BREADPAIR_CONTROL is not set".to_string())?;
     let mut fifo = Fifo::open(&fifo_path)?;
 
     unsafe {
@@ -175,7 +220,8 @@ fn run() -> Result<i32, String> {
         }
     }
 
-    let title = CString::new(args.title.as_str()).unwrap_or_else(|_| CString::new("Phone").unwrap());
+    let title =
+        CString::new(args.title.as_str()).unwrap_or_else(|_| CString::new("Phone").unwrap());
     let flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     let window = unsafe { ffi::SDL_CreateWindow(title.as_ptr(), 540, 1100, flags) };
     if window.is_null() {
@@ -187,7 +233,8 @@ fn run() -> Result<i32, String> {
         return Err(format!("create renderer: {}", sdl_error()));
     }
 
-    let mut loader = loader::Loader::new().ok_or_else(|| "could not start the loading view".to_string())?;
+    let mut loader =
+        loader::Loader::new().ok_or_else(|| "could not start the loading view".to_string())?;
     unsafe {
         ffi::SDL_ShowWindow(window);
         ffi::SDL_StartTextInput(window);
@@ -201,7 +248,7 @@ fn run() -> Result<i32, String> {
     let mut loader_tex: *mut ffi::SDL_Texture = ptr::null_mut();
     let mut loader_tex_size = (0u32, 0u32);
     let mut video_tex: *mut ffi::SDL_Texture = ptr::null_mut();
-    let mut video_size: Option<VideoSize> = None;
+    let mut picture: Option<Picture> = None;
     let mut have_frame = false;
     let mut video_visible = false;
     let mut turn_screen_off_sent = false;
@@ -221,49 +268,67 @@ fn run() -> Result<i32, String> {
 
         fifo.poll(&mut loader);
         if client_handle.is_none()
-            && let Some(serial) = fifo.serial.clone() {
-                let opts = client::Options {
-                    serial,
-                    server_path: server_path(),
-                    keep_active: args.keep_active,
-                    audio: audio_sink.is_some(),
-                    stay_awake: args.stay_awake,
-                };
-                client_handle = Some(client::start(opts, shared.clone(), recycle.take().unwrap(), audio_sink.clone()));
-            }
+            && let Some(serial) = fifo.serial.clone()
+        {
+            let opts = client::Options {
+                serial,
+                server_path: server_path(),
+                keep_active: args.keep_active,
+                audio: audio_sink.is_some(),
+                stay_awake: args.stay_awake,
+            };
+            client_handle = Some(client::start(
+                opts,
+                shared.clone(),
+                recycle.take().unwrap(),
+                audio_sink.clone(),
+            ));
+        }
 
         // Take any newly decoded video frame and upload it to a texture.
         let new_frame = shared.video.lock().unwrap().take();
         if let Some(frame) = new_frame {
             unsafe {
-                if video_tex.is_null() || video_size != Some(frame.size) {
+                if video_tex.is_null() || picture != Some(frame.picture) {
                     if !video_tex.is_null() {
                         ffi::SDL_DestroyTexture(video_tex);
                     }
-                    video_tex = ffi::SDL_CreateTexture(
-                        renderer,
-                        ffi::SDL_PixelFormat_SDL_PIXELFORMAT_RGBA32,
-                        ffi::SDL_TextureAccess_SDL_TEXTUREACCESS_STREAMING,
-                        frame.size.width as i32,
-                        frame.size.height as i32,
-                    );
-                    if !video_tex.is_null() {
-                        ffi::SDL_SetTextureScaleMode(video_tex, ffi::SDL_ScaleMode_SDL_SCALEMODE_LINEAR);
-                    }
-                    video_size = Some(frame.size);
+                    video_tex = video_texture(renderer, frame.picture);
+                    picture = Some(frame.picture);
                 }
                 if !video_tex.is_null() {
-                    let _ = ffi::SDL_UpdateTexture(
-                        video_tex,
-                        ptr::null(),
-                        frame.rgba.as_ptr() as *const c_void,
-                        (frame.size.width * 4) as i32,
-                    );
+                    let width = frame.picture.size.width as usize;
+                    let (cw, ch) = frame.picture.chroma();
+                    let (y, chroma) = frame
+                        .planes
+                        .split_at(width * frame.picture.size.height as usize);
+                    if frame.picture.nv12 {
+                        let _ = ffi::SDL_UpdateNVTexture(
+                            video_tex,
+                            ptr::null(),
+                            y.as_ptr(),
+                            width as c_int,
+                            chroma.as_ptr(),
+                            (cw * 2) as c_int,
+                        );
+                    } else {
+                        let (u, v) = chroma.split_at(cw * ch);
+                        let _ = ffi::SDL_UpdateYUVTexture(
+                            video_tex,
+                            ptr::null(),
+                            y.as_ptr(),
+                            width as c_int,
+                            u.as_ptr(),
+                            cw as c_int,
+                            v.as_ptr(),
+                            cw as c_int,
+                        );
+                    }
                     have_frame = true;
                     redraw = true;
                 }
             }
-            shared.return_buffer(frame.rgba);
+            shared.return_buffer(frame.planes);
         }
         let next_video_visible = fifo.show && have_frame && !video_tex.is_null();
         if next_video_visible != video_visible {
@@ -297,7 +362,8 @@ fn run() -> Result<i32, String> {
             }
             let kind = unsafe { event.type_ };
             match kind {
-                ffi::SDL_EventType_SDL_EVENT_QUIT | ffi::SDL_EventType_SDL_EVENT_WINDOW_CLOSE_REQUESTED => {
+                ffi::SDL_EventType_SDL_EVENT_QUIT
+                | ffi::SDL_EventType_SDL_EVENT_WINDOW_CLOSE_REQUESTED => {
                     quit = true;
                     break;
                 }
@@ -328,21 +394,26 @@ fn run() -> Result<i32, String> {
         }
         let logical_size = (lw.max(1), lh.max(1));
         let pixel_size = (pw.max(1) as u32, ph.max(1) as u32);
+        let video_size = picture.map(|p| p.size);
         input.set_layout(pixel_size, logical_size, video_size);
 
         if video_visible {
-            if redraw
-                && let (Some(size), false) = (video_size, video_tex.is_null()) {
-                    let (ox, oy, dw, dh) = input::video_rect(pixel_size, size);
-                    let dst = ffi::SDL_FRect { x: ox, y: oy, w: dw, h: dh };
-                    unsafe {
-                        ffi::SDL_SetRenderDrawColor(renderer, 11, 17, 20, 255);
-                        ffi::SDL_RenderClear(renderer);
-                        let _ = ffi::SDL_RenderTexture(renderer, video_tex, ptr::null(), &dst);
-                        ffi::SDL_RenderPresent(renderer);
-                    }
-                    redraw = false;
+            if redraw && let (Some(size), false) = (video_size, video_tex.is_null()) {
+                let (ox, oy, dw, dh) = input::video_rect(pixel_size, size);
+                let dst = ffi::SDL_FRect {
+                    x: ox,
+                    y: oy,
+                    w: dw,
+                    h: dh,
+                };
+                unsafe {
+                    ffi::SDL_SetRenderDrawColor(renderer, 11, 17, 20, 255);
+                    ffi::SDL_RenderClear(renderer);
+                    let _ = ffi::SDL_RenderTexture(renderer, video_tex, ptr::null(), &dst);
+                    ffi::SDL_RenderPresent(renderer);
                 }
+                redraw = false;
+            }
         } else {
             let due = last_loader_draw.is_none_or(|t| t.elapsed() >= Duration::from_millis(33));
             if redraw || due {
@@ -371,7 +442,12 @@ fn run() -> Result<i32, String> {
                             );
                             ffi::SDL_SetRenderDrawColor(renderer, 11, 17, 20, 255);
                             ffi::SDL_RenderClear(renderer);
-                            let _ = ffi::SDL_RenderTexture(renderer, loader_tex, ptr::null(), ptr::null());
+                            let _ = ffi::SDL_RenderTexture(
+                                renderer,
+                                loader_tex,
+                                ptr::null(),
+                                ptr::null(),
+                            );
                             ffi::SDL_RenderPresent(renderer);
                         }
                     }

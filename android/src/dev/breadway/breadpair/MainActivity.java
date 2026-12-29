@@ -18,7 +18,7 @@ import android.widget.Button;
 import android.widget.TextView;
 
 /**
- * One screen: the current state, Arm, Stop, and the battery exemption.
+ * One screen: the current state, Start, Stop, and the battery exemption.
  * Everything that has to survive the screen turning off lives in
  * CompanionService.
  */
@@ -79,12 +79,12 @@ public class MainActivity extends Activity {
             return;
         }
         startForegroundService(new Intent(this, CompanionService.class));
-        status.setText("Arming");
+        status.setText("Starting");
     }
 
     private void renderChecklist() {
         StringBuilder sb = new StringBuilder();
-        sb.append(hasPermissions() ? "Permissions granted.\n" : "Permissions missing. Tap Arm to grant them.\n");
+        sb.append(hasPermissions() ? "Permissions granted.\n" : "Permissions missing. Tap Start to grant them.\n");
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         sb.append(pm.isIgnoringBatteryOptimizations(getPackageName())
                 ? "Battery use is unrestricted.\n"

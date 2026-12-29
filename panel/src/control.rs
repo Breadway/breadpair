@@ -75,7 +75,10 @@ pub struct VideoSize {
 
 impl VideoSize {
     pub fn new(width: u32, height: u32) -> Self {
-        Self { width: width.max(1), height: height.max(1) }
+        Self {
+            width: width.max(1),
+            height: height.max(1),
+        }
     }
 }
 
@@ -240,7 +243,14 @@ pub fn inject_touch(
     out
 }
 
-pub fn inject_scroll(x: f32, y: f32, size: VideoSize, hscroll: f32, vscroll: f32, buttons: u32) -> Vec<u8> {
+pub fn inject_scroll(
+    x: f32,
+    y: f32,
+    size: VideoSize,
+    hscroll: f32,
+    vscroll: f32,
+    buttons: u32,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(21);
     out.push(3);
     write_position(&mut out, x, y, size);
@@ -321,7 +331,16 @@ mod tests {
 
     #[test]
     fn serializes_touch_event() {
-        let msg = inject_touch(ACTION_DOWN, POINTER_MOUSE, 12.0, 34.0, VideoSize::new(1080, 2392), 1.0, BUTTON_PRIMARY, BUTTON_PRIMARY);
+        let msg = inject_touch(
+            ACTION_DOWN,
+            POINTER_MOUSE,
+            12.0,
+            34.0,
+            VideoSize::new(1080, 2392),
+            1.0,
+            BUTTON_PRIMARY,
+            BUTTON_PRIMARY,
+        );
         assert_eq!(msg.len(), 32);
         assert_eq!(msg[0], 2);
         assert_eq!(msg[1], 0);

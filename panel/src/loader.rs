@@ -10,7 +10,9 @@ use slint::{
     PlatformError,
     platform::{
         Platform, WindowAdapter,
-        software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, SoftwareRenderer},
+        software_renderer::{
+            MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, SoftwareRenderer,
+        },
     },
 };
 
@@ -68,7 +70,9 @@ impl Loader {
             }
             "theme" => {
                 let mut colors = arg.split(' ').filter_map(color);
-                if let (Some(bg), Some(fg), Some(accent)) = (colors.next(), colors.next(), colors.next()) {
+                if let (Some(bg), Some(fg), Some(accent)) =
+                    (colors.next(), colors.next(), colors.next())
+                {
                     self.ui.set_bg(bg);
                     self.ui.set_fg(fg);
                     self.ui.set_accent(accent);
@@ -84,9 +88,11 @@ impl Loader {
             return &[];
         }
         self.ui.set_time(self.started.elapsed().as_secs_f32());
-        self.window.set_size(slint::PhysicalSize::new(width, height));
+        self.window
+            .set_size(slint::PhysicalSize::new(width, height));
         self.window.request_redraw();
-        self.window.draw_if_needed(|renderer| draw(renderer, &mut self.buffer, width, height));
+        self.window
+            .draw_if_needed(|renderer| draw(renderer, &mut self.buffer, width, height));
         let len = (width as usize) * (height as usize) * 4;
         if self.buffer.len() < len {
             return &[];
@@ -98,7 +104,11 @@ impl Loader {
 fn color(hex: &str) -> Option<slint::Color> {
     let hex = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
     let n = u32::from_str_radix(hex, 16).ok()?;
-    Some(slint::Color::from_rgb_u8((n >> 16) as u8, (n >> 8) as u8, n as u8))
+    Some(slint::Color::from_rgb_u8(
+        (n >> 16) as u8,
+        (n >> 8) as u8,
+        n as u8,
+    ))
 }
 
 fn draw(renderer: &SoftwareRenderer, buffer: &mut Vec<u8>, width: u32, height: u32) {
@@ -106,5 +116,8 @@ fn draw(renderer: &SoftwareRenderer, buffer: &mut Vec<u8>, width: u32, height: u
     buffer.resize(len, 0);
     buffer.fill(0);
     let (_, pixels, _) = unsafe { buffer.align_to_mut::<PremultipliedRgbaColor>() };
-    renderer.render(&mut pixels[..(width as usize) * (height as usize)], width as usize);
+    renderer.render(
+        &mut pixels[..(width as usize) * (height as usize)],
+        width as usize,
+    );
 }

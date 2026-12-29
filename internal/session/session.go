@@ -382,40 +382,51 @@ func Down(ctx context.Context, iface string) error {
 	return nil
 }
 
-// Status prints the session and the live checks against it.
+// Status prints the phone, and the session if there is one.
 func Status(ctx context.Context) error {
 	dir, err := state.Dir()
 	if err != nil {
 		return err
 	}
+	row := func(name, format string, args ...any) {
+		fmt.Printf("%-9s "+format+"\n", append([]any{name}, args...)...)
+	}
 	if s, err := daemon.Ask(daemon.Request{}); err != nil {
-		fmt.Println(err)
+		row("phone", "%v", err)
 	} else if s.Connected {
-		fmt.Printf("phone: connected, battery %d%%\n", s.Level)
+		charging := ""
+		if s.Charging {
+			charging = ", charging"
+		}
+		row("phone", "connected, battery %d%%%s", s.Level, charging)
 	} else {
-		fmt.Println("phone: not connected")
+		row("phone", "not connected")
 	}
 	st, err := state.Load(dir)
 	if err != nil {
-		fmt.Println("down (no session)")
+		row("panel", "closed")
 		return nil
 	}
-	fmt.Printf("session: %s\n", dir)
-	fmt.Printf("  supplicant: pid %d %s\n", st.SupplicantPID, running(st.SupplicantPID))
+	switch {
+	case !alive(st):
+		row("panel", "the link has died; run 'phone down' to clean up")
+	case isPanel(st.ScrcpyPID):
+		row("panel", "open")
+	default:
+		row("panel", "closed, link still up")
+	}
 	if st.GroupIface != "" {
-		fmt.Printf("  group: %s iface %s freq %d %s\n", st.SSID, st.GroupIface, st.Frequency, ifaceUp(st.GroupIface))
+		at := ""
+		if st.PhoneIP != "" {
+			at = ", phone at " + st.PhoneIP
+		}
+		row("link", "%s, %d MHz%s", st.SSID, st.Frequency, at)
 	}
 	if st.StationSSID != "" {
-		fmt.Printf("  station: %s at %s via %s\n", st.StationSSID, st.StationIP, or(st.StationRouter, "no gateway"))
+		row("Wi-Fi", "%s, held for the link until 'phone down'", st.StationSSID)
 	}
 	if route, err := nm.DefaultRouteDev(ctx); err == nil {
-		fmt.Printf("  default route: %s\n", or(route, "none"))
-	}
-	if st.PhoneIP != "" {
-		fmt.Printf("  phone: %s adb %s\n", st.PhoneIP, or(st.ADBSerial, "not connected"))
-	}
-	if st.ScrcpyPID > 0 {
-		fmt.Printf("  panel: pid %d %s\n", st.ScrcpyPID, running(st.ScrcpyPID))
+		row("internet", "via %s", or(route, "nothing"))
 	}
 	return nil
 }
@@ -509,30 +520,22 @@ func isPanel(pid int) bool {
 }
 
 func alive(st state.Session) bool {
-	return st.SupplicantPID > 0 && running(st.SupplicantPID) == "running" && ifaceUp(st.GroupIface) == "up"
+	return running(st.SupplicantPID) && ifaceUp(st.GroupIface)
 }
 
-func running(pid int) string {
+func running(pid int) bool {
 	if pid <= 0 {
-		return "not running"
+		return false
 	}
 	// The supplicant runs as root, so signal 0 comes back EPERM and proves
 	// nothing. Ask proc whether the pid exists.
-	if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err != nil {
-		return "not running"
-	}
-	return "running"
+	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	return err == nil
 }
 
-func ifaceUp(name string) string {
-	if name == "" {
-		return "down"
-	}
+func ifaceUp(name string) bool {
 	ifi, err := net.InterfaceByName(name)
-	if err != nil || ifi.Flags&net.FlagUp == 0 {
-		return "down"
-	}
-	return "up"
+	return err == nil && ifi.Flags&net.FlagUp != 0
 }
 
 func or(s, fallback string) string {
