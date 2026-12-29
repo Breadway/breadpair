@@ -18,6 +18,8 @@ import (
 	"time"
 )
 
+const logName = "panel.log"
+
 type Panel struct {
 	mu   sync.Mutex
 	cmd  *exec.Cmd
@@ -34,7 +36,7 @@ func libDir() string {
 }
 
 // Start opens the loader window. keepOn keeps the phone screen on while it is
-// unlocked (a PIN is saved); otherwise scrcpy turns the screen off after it
+// unlocked (a PIN is saved); otherwise the panel turns the screen off after it
 // connects.
 func Start(dir string, keepOn bool) (*Panel, error) {
 	exe := filepath.Join(libDir(), "panel")
@@ -49,7 +51,7 @@ func Start(dir string, keepOn bool) (*Panel, error) {
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		return nil, fmt.Errorf("make the panel pipe: %w", err)
 	}
-	log, err := os.OpenFile(filepath.Join(dir, "scrcpy.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	log, err := os.OpenFile(filepath.Join(dir, logName), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +82,7 @@ func Start(dir string, keepOn bool) (*Panel, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		log.Close()
-		return nil, fmt.Errorf("start scrcpy: %w", err)
+		return nil, fmt.Errorf("start the panel: %w", err)
 	}
 	p := &Panel{cmd: cmd, log: log, path: pipe, done: make(chan struct{})}
 	go func() {
@@ -98,13 +100,13 @@ func Start(dir string, keepOn bool) (*Panel, error) {
 		select {
 		case <-p.done:
 			log.Close()
-			return nil, errors.New("scrcpy exited while opening the loading window")
+			return nil, errors.New("the panel exited while opening the loading window")
 		default:
 		}
 		if time.Now().After(deadline) {
 			_ = cmd.Process.Kill()
 			log.Close()
-			return nil, errors.New("scrcpy did not open the loading window")
+			return nil, errors.New("the panel did not open the loading window")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -142,7 +144,7 @@ func (p *Panel) Step(n int, text string) {
 // Status changes the line under the title.
 func (p *Panel) Status(text string) { _ = p.send("status", text) }
 
-// SetSerial lets scrcpy connect. The loading view stays until Reveal.
+// SetSerial lets the panel connect. The loading view stays until Reveal.
 func (p *Panel) SetSerial(serial string) error { return p.send("serial", serial) }
 
 // Reveal swaps the loading view for the video once a frame has arrived.
@@ -170,13 +172,20 @@ func (p *Panel) Fail(ctx context.Context, err error) {
 	p.Close()
 }
 
-// LastError is the last error scrcpy logged, to explain a window that closed
-// by itself.
+// LastError is the last error the panel logged, to explain a window that
+// closed by itself.
 func (p *Panel) LastError() string {
 	if p == nil {
 		return ""
 	}
-	raw, err := os.ReadFile(p.log.Name())
+	return lastError(p.log.Name())
+}
+
+// LastError does the same for a panel that another process started.
+func LastError(dir string) string { return lastError(filepath.Join(dir, logName)) }
+
+func lastError(path string) string {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}

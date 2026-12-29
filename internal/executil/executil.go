@@ -6,10 +6,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
-	"time"
 )
 
 // Result is one finished command.
@@ -49,24 +47,6 @@ func Run(ctx context.Context, args ...string) (Result, error) {
 	return res, nil
 }
 
-// Sudo runs the command through sudo -n, so a missing sudoers entry fails
-// immediately instead of hanging on a password prompt.
-func Sudo(ctx context.Context, args ...string) (Result, error) {
-	return Run(ctx, append([]string{"sudo", "-n"}, args...)...)
-}
-
-// StartSudo starts a long-running command and returns its process. The caller
-// owns the process and must kill it.
-func StartSudo(ctx context.Context, args ...string) (*os.Process, error) {
-	cmd := exec.CommandContext(ctx, "sudo", append([]string{"-n"}, args...)...)
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", strings.Join(args, " "), err)
-	}
-	return cmd.Process, nil
-}
-
 // Output is Run plus the trimmed stdout.
 func Output(ctx context.Context, args ...string) (string, error) {
 	res, err := Run(ctx, args...)
@@ -82,11 +62,6 @@ func Look(name string) error {
 		return fmt.Errorf("%s is not installed", name)
 	}
 	return nil
-}
-
-// Timeout is a convenience for the short commands that have no caller context.
-func Timeout(d time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), d)
 }
 
 func tail(s string) string {

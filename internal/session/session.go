@@ -62,11 +62,12 @@ func Up(ctx context.Context, opt Options) (err error) {
 	}
 	var existing *state.Session
 	if st, err := state.Load(dir); err == nil {
-		if !alive(st) {
+		// We hold the lock, so a session without adb is one that died half way.
+		if !alive(st) || st.ADBSerial == "" {
 			if err := Down(ctx, opt.Iface); err != nil {
 				return err
 			}
-		} else if opt.NoScrcpy || running(st.ScrcpyPID) == "running" || st.ADBSerial == "" {
+		} else if opt.NoScrcpy || isPanel(st.ScrcpyPID) {
 			fmt.Printf("already up: group %s on %s\n", st.SSID, st.GroupIface)
 			return nil
 		} else {
@@ -122,11 +123,16 @@ func Up(ctx context.Context, opt Options) (err error) {
 	}()
 
 	if existing != nil {
+		// A failure from here on has to give Wi-Fi back too.
+		linked = true
 		existing.ScrcpyPID = p.PID()
 		if err := state.Save(dir, *existing); err != nil {
 			return err
 		}
 		p.Step(stepOpen, "Reopening the phone screen")
+		if err := adbConnect(ctx, existing.ADBSerial, opt.ADBTimeout); err != nil {
+			return err
+		}
 		return mirror(ctx, dir, *existing, p)
 	}
 
@@ -199,7 +205,7 @@ func Up(ctx context.Context, opt Options) (err error) {
 	return mirror(ctx, dir, st, p)
 }
 
-// mirror unlocks the phone, then starts scrcpy behind the loading view.
+// mirror unlocks the phone, then opens its screen behind the loading view.
 func mirror(ctx context.Context, dir string, st state.Session, p *panel.Panel) error {
 	p.Status("Unlocking")
 	// Ends when adbd does.
@@ -234,7 +240,7 @@ func mirror(ctx context.Context, dir string, st state.Session, p *panel.Panel) e
 	}
 	if unlocked {
 		// Unlocking switches the phone's USB mode, which restarts adbd and
-		// would take a scrcpy that was already connected down with it.
+		// would take a panel that was already connected down with it.
 		select {
 		case <-dropped:
 			p.Status("Reconnecting")
@@ -246,7 +252,7 @@ func mirror(ctx context.Context, dir string, st state.Session, p *panel.Panel) e
 		}
 	}
 	if err := p.SetSerial(st.ADBSerial); err != nil {
-		return fmt.Errorf("start scrcpy: %w", err)
+		return fmt.Errorf("open the phone screen: %w", err)
 	}
 	p.Status("Opening your screen")
 	p.Reveal()
@@ -254,7 +260,7 @@ func mirror(ctx context.Context, dir string, st state.Session, p *panel.Panel) e
 		return err
 	}
 	bread.Emit("control.started", struct{}{})
-	fmt.Println("scrcpy is running")
+	fmt.Println("the phone screen is open")
 	return nil
 }
 
@@ -285,23 +291,34 @@ func Live() bool {
 
 // Watch is that process.
 func Watch(ctx context.Context, pid int) error {
-	for isScrcpy(pid) {
+	for isPanel(pid) {
 		time.Sleep(300 * time.Millisecond)
 	}
 	dir, err := state.Dir()
 	if err != nil {
 		return err
 	}
+	// `phone up` may not have let go of the lock yet. If `phone down` holds
+	// it, the session is gone by the time the lock is free.
 	release, err := state.Lock(dir)
+	for deadline := time.Now().Add(20 * time.Second); err != nil && time.Now().Before(deadline); {
+		time.Sleep(200 * time.Millisecond)
+		release, err = state.Lock(dir)
+	}
 	if err != nil {
-		return nil // `phone down` closed the window and is doing this.
+		return nil
 	}
 	defer release()
 	st, err := state.Load(dir)
 	if err != nil || st.ScrcpyPID != pid {
 		return nil
 	}
-	return Down(ctx, st.StationIface)
+	err = Down(ctx, st.StationIface)
+	// The window closed by itself, so say why once Wi-Fi is back.
+	if msg := panel.LastError(dir); msg != "" {
+		_ = exec.Command("notify-send", "--app-name=Phone", "Phone", msg).Run()
+	}
+	return err
 }
 
 // Recover clears up a session that a crash or a restart left behind.
@@ -336,8 +353,12 @@ func Down(ctx context.Context, iface string) error {
 		_, _ = helper.Sudo(ctx, "managed", iface, "yes")
 		return nil
 	}
-	if st.ScrcpyPID > 0 && isScrcpy(st.ScrcpyPID) {
+	if st.ScrcpyPID > 0 && isPanel(st.ScrcpyPID) {
 		_ = syscall.Kill(st.ScrcpyPID, syscall.SIGTERM)
+		// Let it stop the server while adb is still connected.
+		for deadline := time.Now().Add(2 * time.Second); isPanel(st.ScrcpyPID) && time.Now().Before(deadline); {
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	if st.Unlocked {
 		unlock.Lock(ctx, st.ADBSerial)
@@ -379,7 +400,7 @@ func Status(ctx context.Context) error {
 		fmt.Println("down (no session)")
 		return nil
 	}
-	fmt.Printf("session: %s\n", filepathOr(dir))
+	fmt.Printf("session: %s\n", dir)
 	fmt.Printf("  supplicant: pid %d %s\n", st.SupplicantPID, running(st.SupplicantPID))
 	if st.GroupIface != "" {
 		fmt.Printf("  group: %s iface %s freq %d %s\n", st.SSID, st.GroupIface, st.Frequency, ifaceUp(st.GroupIface))
@@ -394,7 +415,7 @@ func Status(ctx context.Context) error {
 		fmt.Printf("  phone: %s adb %s\n", st.PhoneIP, or(st.ADBSerial, "not connected"))
 	}
 	if st.ScrcpyPID > 0 {
-		fmt.Printf("  scrcpy: pid %d %s\n", st.ScrcpyPID, running(st.ScrcpyPID))
+		fmt.Printf("  panel: pid %d %s\n", st.ScrcpyPID, running(st.ScrcpyPID))
 	}
 	return nil
 }
@@ -475,13 +496,13 @@ func adbConnect(ctx context.Context, serial string, timeout time.Duration) error
 	return fmt.Errorf("adb connect %s: %w", serial, last)
 }
 
-func isScrcpy(pid int) bool {
+func isPanel(pid int) bool {
 	name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
 	if err != nil {
 		return false
 	}
 	switch strings.TrimSpace(string(name)) {
-	case "scrcpy", "panel", "breadpair-panel":
+	case "panel", "breadpair-panel":
 		return true
 	}
 	return false
@@ -520,5 +541,3 @@ func or(s, fallback string) string {
 	}
 	return s
 }
-
-func filepathOr(dir string) string { return dir }

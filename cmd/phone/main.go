@@ -1,5 +1,5 @@
 // Command phone links the laptop to the breadpair companion: notifications and
-// events over Bluetooth, and scrcpy over Wi-Fi Direct.
+// events over Bluetooth, and the phone screen over Wi-Fi Direct.
 package main
 
 import (
@@ -104,7 +104,7 @@ func up(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.StringVar(&opt.Iface, "iface", opt.Iface, "station interface")
 	fs.StringVar(&opt.StationSSID, "ssid", "", "saved Wi-Fi network to reconnect (default: first that associates)")
-	fs.BoolVar(&opt.NoScrcpy, "no-scrcpy", false, "connect adb but do not launch scrcpy")
+	fs.BoolVar(&opt.NoScrcpy, "no-scrcpy", false, "connect adb but do not open the panel")
 	fs.DurationVar(&opt.LinkTimeout, "link-timeout", opt.LinkTimeout, "how long to wait for the phone over Bluetooth")
 	fs.DurationVar(&opt.JoinTimeout, "join-timeout", opt.JoinTimeout, "how long to wait for the phone to take a DHCP lease")
 	fs.DurationVar(&opt.ADBTimeout, "adb-timeout", opt.ADBTimeout, "how long to wait for adb")
@@ -228,8 +228,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, `phone - control the paired phone over Bluetooth and Wi-Fi Direct
 
 usage:
-  phone up [flags]     find the phone, start the direct link, open scrcpy
-  phone down           close scrcpy and the direct link, give Wi-Fi back
+  phone up [flags]     find the phone, start the direct link, open the panel
+  phone down           close the panel and the direct link, give Wi-Fi back
   phone toggle         up or down, for a key
   phone status         show the phone and the live session
   phone daemon         hold the Bluetooth link, notifications and bread events

@@ -4,11 +4,11 @@ package setup
 
 import (
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -19,9 +19,6 @@ import (
 	"breadway.dev/breadpair/internal/state"
 	"breadway.dev/breadpair/internal/unlock"
 )
-
-//go:embed phone.png
-var phoneIcon []byte
 
 const unit = `[Unit]
 Description=Bluetooth link to the paired phone
@@ -55,7 +52,7 @@ var tools = []struct{ name, pkg string }{
 	{"zenity", "zenity"}, {"bluetoothctl", "bluez-utils"},
 }
 
-// Setup puts the binary, icon and user service in place, then pairs and
+// Setup puts the binary and user service in place, then pairs and
 // prepares the phone if it is on USB.
 func Setup(ctx context.Context, adapter string) error {
 	var missing []string
@@ -79,14 +76,6 @@ func Setup(ctx context.Context, adapter string) error {
 	if err := installFile(self, bin, 0o755); err != nil {
 		return err
 	}
-	iconDir := filepath.Join(home, ".local/share/breadpair/icons")
-	if err := os.MkdirAll(iconDir, 0o755); err != nil {
-		return err
-	}
-	icon := filepath.Join(iconDir, "scrcpy.png")
-	if err := os.WriteFile(icon, phoneIcon, 0o644); err != nil {
-		return err
-	}
 	unitDir := filepath.Join(home, ".config/systemd/user")
 	if err := os.MkdirAll(unitDir, 0o755); err != nil {
 		return err
@@ -103,7 +92,7 @@ func Setup(ctx context.Context, adapter string) error {
 	if _, err := executil.Run(ctx, "systemctl", "--user", "restart", "breadpair.service"); err != nil {
 		return err
 	}
-	fmt.Println("installed the background service and icon")
+	fmt.Println("installed the background service")
 
 	if err := helper.Check(ctx); err != nil {
 		configDir := filepath.Join(home, ".config/breadpair")
@@ -115,11 +104,11 @@ func Setup(ctx context.Context, adapter string) error {
 			return err
 		}
 		sudoers := filepath.Join(configDir, "sudoers.d-breadpair")
-		user := os.Getenv("USER")
-		if user == "" {
-			user = "breadway"
+		me, err := user.Current()
+		if err != nil {
+			return err
 		}
-		body := renderSudoers(staged, sudoers, user)
+		body := renderSudoers(staged, sudoers, me.Username)
 		if err := os.WriteFile(sudoers, []byte(body), 0o600); err != nil {
 			return err
 		}
@@ -151,7 +140,7 @@ func Setup(ctx context.Context, adapter string) error {
 	if !unlock.Saved(ctx) {
 		fmt.Println("Optional: run 'phone pin' to have the phone unlock when the panel opens.")
 	}
-	fmt.Println("done. Super+X opens or closes the phone.")
+	fmt.Println("done. Bind a key to 'phone toggle' to open and close the phone (see the README).")
 	return nil
 }
 
