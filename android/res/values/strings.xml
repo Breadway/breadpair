@@ -4,5 +4,5 @@
     <string name="channel_name">breadpair</string>
     <string name="channel_desc">Keeps the phone reachable for the laptop.</string>
     <string name="notification_title">Phone link</string>
-    <string name="notification_waiting">Waiting for the laptop.</string>
+    <string name="hint">Press Super+X on the laptop to open this phone there.\nAfter a phone restart, plug in and run phone prepare.</string>
 </resources>

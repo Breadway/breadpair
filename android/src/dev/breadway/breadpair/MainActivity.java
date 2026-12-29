@@ -2,35 +2,40 @@ package dev.breadway.breadpair;
 
 import android.Manifest;
 import android.app.Activity;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothManager;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 /**
- * One screen: the current state, Start, Stop, and the battery exemption.
+ * One screen: the current state, what is still missing, and Start or Stop.
  * Everything that has to survive the screen turning off lives in
  * CompanionService.
  */
 public class MainActivity extends Activity {
     private static final int PERMISSIONS = 1;
+    private static final String[] NEEDED = {
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.NEARBY_WIFI_DEVICES,
+            Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.ACCESS_FINE_LOCATION
+    };
 
-    private TextView status;
-    private TextView detail;
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            String s = intent.getStringExtra("state");
-            if (s != null) status.setText(s);
+            render();
         }
     };
 
@@ -38,27 +43,22 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-        status = findViewById(R.id.status);
-        detail = findViewById(R.id.detail);
-        Button arm = findViewById(R.id.arm);
-        Button stop = findViewById(R.id.stop);
-        Button battery = findViewById(R.id.battery);
-        arm.setOnClickListener(v -> arm());
+        findViewById(R.id.permissions_button).setOnClickListener(v -> requestPermissions(NEEDED, PERMISSIONS));
+        findViewById(R.id.notifications_button).setOnClickListener(v ->
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        findViewById(R.id.battery_button).setOnClickListener(v -> startActivity(new Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
+        findViewById(R.id.toggle).setOnClickListener(v -> toggle());
         // Opening the app is enough. The service is what matters, and the
         // button is easy to miss when the screen is driven remotely.
         if (hasPermissions()) startForegroundService(new Intent(this, CompanionService.class));
-        stop.setOnClickListener(v -> {
-            stopService(new Intent(this, CompanionService.class));
-            status.setText("Stopped");
-        });
-        battery.setOnClickListener(v -> requestBatteryExemption());
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        registerReceiver(stateReceiver, new IntentFilter("dev.breadway.breadpair.STATE"), RECEIVER_NOT_EXPORTED);
-        renderChecklist();
+        registerReceiver(stateReceiver, new IntentFilter(CompanionService.ACTION_STATE), RECEIVER_NOT_EXPORTED);
+        render();
     }
 
     @Override
@@ -67,71 +67,59 @@ public class MainActivity extends Activity {
         unregisterReceiver(stateReceiver);
     }
 
-    private void arm() {
-        if (!hasPermissions()) {
-            requestPermissions(needed(), PERMISSIONS);
-            return;
-        }
-        BluetoothManager bm = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
-        BluetoothAdapter adapter = bm.getAdapter();
-        if (adapter == null || !adapter.isEnabled()) {
-            status.setText("Turn Bluetooth on first");
-            return;
-        }
-        startForegroundService(new Intent(this, CompanionService.class));
-        status.setText("Starting");
+    private void toggle() {
+        Intent service = new Intent(this, CompanionService.class);
+        if (CompanionService.current() != null) stopService(service);
+        else if (!hasPermissions()) requestPermissions(NEEDED, PERMISSIONS);
+        else startForegroundService(service);
     }
 
-    private void renderChecklist() {
-        StringBuilder sb = new StringBuilder();
-        sb.append(hasPermissions() ? "Permissions granted.\n" : "Permissions missing. Tap Start to grant them.\n");
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        sb.append(pm.isIgnoringBatteryOptimizations(getPackageName())
-                ? "Battery use is unrestricted.\n"
-                : "Battery optimisation is still on. Tap Allow background use, or the phone will freeze this app while it sleeps.\n");
-        sb.append(PairProvider.key(this) == null
-                ? "Not paired. Plug in and run phone pair on the laptop."
-                : "Paired. After the phone restarts, plug in once and run phone prepare.");
-        detail.setText(sb.toString());
+    private void render() {
+        String state = CompanionService.current();
+        boolean linked = state != null && (state.startsWith("Connected") || state.startsWith("On the direct"));
+        boolean trouble = state != null && (state.startsWith("Not paired") || state.startsWith("Bluetooth"));
+        ((TextView) findViewById(R.id.status)).setText(state == null ? "Stopped" : state);
+        tint(R.id.status_dot, linked ? R.color.good : trouble ? R.color.bad : state == null ? R.color.muted : R.color.accent);
+
+        Button toggle = findViewById(R.id.toggle);
+        toggle.setText(state == null ? "Start" : "Stop");
+        toggle.setBackgroundResource(state == null ? R.drawable.button_primary : R.drawable.button);
+        toggle.setTextColor(getColor(state == null ? R.color.on_accent : R.color.foreground));
+
+        row(R.id.permissions_dot, R.id.permissions_note, R.id.permissions_button, hasPermissions(),
+                "Granted", "Needed to reach the laptop");
+        row(R.id.notifications_dot, R.id.notifications_note, R.id.notifications_button,
+                getSystemService(NotificationManager.class)
+                        .isNotificationListenerAccessGranted(new ComponentName(this, Notifications.class)),
+                "Notifications reach the laptop", "Off: the laptop gets none");
+        row(R.id.battery_dot, R.id.battery_note, R.id.battery_button,
+                getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()),
+                "Unrestricted", "The phone may freeze the app");
+        row(R.id.paired_dot, R.id.paired_note, 0, PairProvider.key(this) != null,
+                "Ready", "Plug in and run phone setup");
     }
 
-    private void requestBatteryExemption() {
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        if (pm.isIgnoringBatteryOptimizations(getPackageName())) {
-            status.setText("Already unrestricted");
-            return;
-        }
-        Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:" + getPackageName()));
-        startActivity(intent);
+    private void row(int dot, int note, int button, boolean ok, String done, String missing) {
+        tint(dot, ok ? R.color.good : R.color.bad);
+        ((TextView) findViewById(note)).setText(ok ? done : missing);
+        if (button != 0) findViewById(button).setVisibility(ok ? View.GONE : View.VISIBLE);
+    }
+
+    private void tint(int view, int color) {
+        ((ImageView) findViewById(view)).setImageTintList(ColorStateList.valueOf(getColor(color)));
     }
 
     private boolean hasPermissions() {
-        for (String p : needed()) {
+        for (String p : NEEDED) {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
         }
         return true;
     }
 
-    private String[] needed() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            return new String[]{
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.NEARBY_WIFI_DEVICES,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-            };
-        }
-        return new String[]{
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.ACCESS_FINE_LOCATION
-        };
-    }
-
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        renderChecklist();
-        if (hasPermissions()) arm();
+        if (hasPermissions()) startForegroundService(new Intent(this, CompanionService.class));
+        render();
     }
 }

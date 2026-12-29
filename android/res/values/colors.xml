@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The fixed BOS dark base and default accent, from bread-theme. -->
+    <color name="background">#0c0c0c</color>
+    <color name="surface">#1a1a1a</color>
+    <color name="line">#2a2a2a</color>
+    <color name="foreground">#e8e8e8</color>
+    <color name="muted">#9a9a9a</color>
+    <color name="accent">#eab672</color>
+    <color name="on_accent">#0c0c0c</color>
+    <color name="good">#a3be8c</color>
+    <color name="bad">#d87a6e</color>
+</resources>
