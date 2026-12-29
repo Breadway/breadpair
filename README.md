@@ -100,7 +100,7 @@ Phone setup, once:
    on its notification listener. `phone setup` does this for you when the phone
    is on USB.
 4. Optional: `phone pin` saves the unlock PIN in the keyring (`phone pin
-   forget` removes it). The PIN is only tried once and removed if it fails.
+   forget` removes it). It is removed if it fails twice in a row.
 
 The companion starts again by itself after a phone restart or an app update.
 After a phone restart, plug it in and run `phone prepare` once. That makes

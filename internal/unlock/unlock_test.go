@@ -1,6 +1,10 @@
 package unlock
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestCheck(t *testing.T) {
 	for _, ok := range []string{"0000", "123456", "12345678901234567"} {
@@ -35,5 +39,23 @@ func TestPadShowing(t *testing.T) {
 	}
 	if !padShowing("  mBouncerVisible=true") {
 		t.Fatal("missed the pad")
+	}
+}
+
+func TestPINSurvivesOneFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".local/state/breadpair"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if failedBefore() {
+		t.Fatal("the first failure counted as a second")
+	}
+	if !failedBefore() {
+		t.Fatal("the second failure was not noticed")
+	}
+	clearFailure()
+	if failedBefore() {
+		t.Fatal("a success did not reset the count")
 	}
 }
