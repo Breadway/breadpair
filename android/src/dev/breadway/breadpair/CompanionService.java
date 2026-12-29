@@ -40,6 +40,12 @@ public class CompanionService extends Service implements LaptopLink.Listener {
     private static final int JOIN_TRIES = 3;
 
     private static volatile CompanionService live;
+    private static volatile String current;
+
+    /** What the service is doing, or null when it is not running. */
+    static String current() {
+        return current;
+    }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LaptopLink link;
@@ -106,6 +112,8 @@ public class CompanionService extends Service implements LaptopLink.Listener {
         link.stop();
         leave();
         handler.removeCallbacksAndMessages(null);
+        current = null;
+        sendBroadcast(new Intent(ACTION_STATE).setPackage(getPackageName()));
         super.onDestroy();
     }
 
@@ -242,6 +250,7 @@ public class CompanionService extends Service implements LaptopLink.Listener {
 
     private void state(String s) {
         Log.i(TAG, s);
+        current = s;
         getSystemService(NotificationManager.class).notify(NOTE_ID, notification(s));
         sendBroadcast(new Intent(ACTION_STATE).putExtra("state", s).setPackage(getPackageName()));
     }
@@ -250,7 +259,8 @@ public class CompanionService extends Service implements LaptopLink.Listener {
         PendingIntent stop = PendingIntent.getService(this, 0,
                 new Intent(this, CompanionService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setColor(getColor(R.color.accent))
                 .setContentTitle(getString(R.string.notification_title))
                 .setContentText(text)
                 .setOngoing(true)
