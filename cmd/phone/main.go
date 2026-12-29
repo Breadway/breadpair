@@ -182,7 +182,16 @@ func runDaemon(ctx context.Context) error {
 	}
 	key, err := pairing.Key(dir)
 	if err != nil {
-		return err
+		// A package install enables the service before anything is paired.
+		fmt.Fprintf(os.Stderr, "phone: %v\n", err)
+		for err != nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(5 * time.Second):
+			}
+			key, err = pairing.Key(dir)
+		}
 	}
 	if err := session.Recover(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "phone: clean up the last session: %v\n", err)

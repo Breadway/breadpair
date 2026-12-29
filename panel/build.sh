@@ -1,10 +1,10 @@
 #!/bin/sh
-# Builds the Rust panel and installs it to ~/.local/lib/breadpair/panel.
+# Builds the Rust panel and installs it to ~/.local/bin/breadpair-panel.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-libdir="${BREADPAIR_LIBDIR:-$HOME/.local/lib/breadpair}"
-mkdir -p "$libdir"
+bindir="${BREADPAIR_BINDIR:-$HOME/.local/bin}"
+mkdir -p "$bindir"
 cd "$root/panel"
 cargo build --release --offline
-install -m755 target/release/breadpair-panel "$libdir/panel"
-echo "installed $libdir/panel"
+install -m755 target/release/breadpair-panel "$bindir/breadpair-panel"
+echo "installed $bindir/breadpair-panel"

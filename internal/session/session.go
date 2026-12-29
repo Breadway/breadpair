@@ -513,7 +513,7 @@ func isPanel(pid int) bool {
 		return false
 	}
 	switch strings.TrimSpace(string(name)) {
-	case "panel", "breadpair-panel":
+	case "breadpair-panel":
 		return true
 	}
 	return false

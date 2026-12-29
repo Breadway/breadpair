@@ -1,14 +1,10 @@
 name = "breadpair"
 description = "Phone panel, notifications and bread events for a paired Android phone"
-binaries = ["phone"]
-system_deps = ["wpa_supplicant", "dnsmasq", "bluez-utils", "iw", "android-tools", "scrcpy", "sdl3", "ffmpeg", "libsecret", "libnotify", "zenity", "ufw"]
+binaries = ["phone", "breadpair-panel"]
+system_deps = ["wpa_supplicant", "dnsmasq", "bluez", "bluez-utils", "networkmanager", "iw", "android-tools", "scrcpy", "sdl3", "ffmpeg", "libsecret", "libnotify", "zenity", "ufw"]
 bread_deps = ["bread"]
+license_file = "LICENSE"
 
 [[service]]
 unit = "breadpair.service"
 enable = true
-
-[install]
-post_install = [
-    "systemctl --user is-active --quiet breadpair || systemctl --user start breadpair",
-]

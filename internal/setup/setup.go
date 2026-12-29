@@ -3,6 +3,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"breadway.dev/breadpair/internal/executil"
 	"breadway.dev/breadpair/internal/helper"
 	"breadway.dev/breadpair/internal/pairing"
+	"breadway.dev/breadpair/internal/panel"
 	"breadway.dev/breadpair/internal/state"
 	"breadway.dev/breadpair/internal/unlock"
 )
@@ -191,10 +193,11 @@ func Doctor(ctx context.Context) error {
 	} else {
 		fmt.Println("note  phone daemon is running, but the phone is not connected")
 	}
-	home, _ := os.UserHomeDir()
-	lib := filepath.Join(home, ".local/lib/breadpair")
-	_, panelErr := os.Stat(filepath.Join(lib, "panel"))
-	pass(panelErr == nil, "Rust panel installed", "run panel/build.sh")
+	_, panelErr := os.Stat(panel.Path())
+	pass(panelErr == nil, "panel installed", "bakery install breadpair, or run panel/build.sh")
+	if self, err := os.Executable(); err == nil && !sameContent(self, helper.Path) {
+		fmt.Println("note  the root helper is from another build; 'sudo install -Dm755 " + self + " " + helper.Path + "' updates it")
+	}
 	if out, err := executil.Output(ctx, "adb", "devices", "-l"); err == nil && strings.Contains(out, " usb:") {
 		if _, err := executil.Output(ctx, "adb", "shell", "pm", "path", "dev.breadway.breadpair"); err == nil {
 			fmt.Println("ok    companion app installed on the USB phone")
@@ -207,6 +210,12 @@ func Doctor(ctx context.Context) error {
 		return errors.New("something needs attention")
 	}
 	return nil
+}
+
+func sameContent(a, b string) bool {
+	x, errA := os.ReadFile(a)
+	y, errB := os.ReadFile(b)
+	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
 func unique(all []string) []string {
