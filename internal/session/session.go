@@ -477,7 +477,14 @@ func adbConnect(ctx context.Context, serial string, timeout time.Duration) error
 
 func isScrcpy(pid int) bool {
 	name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-	return err == nil && strings.TrimSpace(string(name)) == "scrcpy"
+	if err != nil {
+		return false
+	}
+	switch strings.TrimSpace(string(name)) {
+	case "scrcpy", "panel", "breadpair-panel":
+		return true
+	}
+	return false
 }
 
 func alive(st state.Session) bool {

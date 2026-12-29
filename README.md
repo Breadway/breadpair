@@ -46,12 +46,13 @@ opening and closing.
 ## Installation
 
 Packages on BOS/Arch: `wpa_supplicant`, `dnsmasq`, `bluez`, `bluez-utils`,
-`iw`, `android-tools`, `scrcpy`, `libsecret`, `libnotify`, `zenity`, `ufw`,
-`go`.
+`iw`, `android-tools`, `scrcpy` (for `scrcpy-server`), `sdl3`, `ffmpeg`,
+`libsecret`, `libnotify`, `zenity`, `ufw`, `go`.
 
-To build the panel and the companion app you also need `cargo`, `meson`,
-`ninja`, `pkgconf`, a JDK, `zip`, and an Android SDK with platform 35 and
-build-tools 35.0.0 under `~/Android` (override with `SDK=` and `BUILD_TOOLS=`).
+To build the panel and the companion app you also need `cargo`, `clang`
+(libclang for the FFI bindings), a JDK, `zip`, and an Android SDK with
+platform 35 and build-tools 35.0.0 under `~/Android` (override with `SDK=` and
+`BUILD_TOOLS=`).
 
 ```
 go build -o phone ./cmd/phone
@@ -74,16 +75,21 @@ sudo visudo -cf /etc/sudoers.d/breadpair
 Run `phone setup` again after that. `dist/sudoers.d-breadpair` is the same rule
 for package installs.
 
-The panel uses a patched `scrcpy` so the Slint loading screen and the video
-share one window. Build it once from a scrcpy 5.1 source checkout. The source
-version must match the installed `scrcpy` package, whose server it uses.
+The panel is a Rust scrcpy client: SDL3 for the window, FFmpeg for video and
+Opus audio decoding, and the Slint loading view in the same window. It still
+uses the `scrcpy-server` jar from the installed `scrcpy` package, which it
+pushes to the phone over adb. Build it once:
 
 ```
 cargo fetch --locked --manifest-path panel/Cargo.toml
-panel/build.sh /path/to/scrcpy-5.1
+panel/build.sh
 ```
 
-This installs `~/.local/lib/breadpair/scrcpy` and `libbreadpair_panel.so`.
+This installs `~/.local/lib/breadpair/panel`. When `DISPLAY` is set the panel
+uses X11 through knead's Xwayland: SDL3's Wayland backend currently hangs and
+crashes knead's compositor. The panel keeps the whole scrcpy feature set that
+breadpair needs (video, audio, mouse, keyboard, clipboard, actions), not
+recording, OTG, UHID or camera mirroring.
 
 Phone setup, once:
 1. `make -C android && adb install -r android/breadpair-companion.apk`.
@@ -155,7 +161,7 @@ phone prepare        over USB, after each phone restart
 cmd/phone                 the binary
 internal/daemon           Bluetooth link, bread events and commands, desktop show
 internal/notify           org.freedesktop.Notifications mapping
-internal/session          up/down, scrcpy, Wi-Fi restore
+internal/session          up/down, the panel, Wi-Fi restore
 internal/wifi             wpa_supplicant, Wi-Fi Direct group, firewall
 internal/helper           root helper actions and argument checks
 internal/ble              BlueZ GATT peripheral and advertisement
@@ -163,12 +169,12 @@ internal/link             encrypted messages (AES-GCM, shared with Link.java)
 internal/unlock           PIN unlock through the lock screen
 internal/pairing          USB pairing and adb prepare
 internal/setup            phone setup and doctor
-internal/panel            the single-window loader and patched scrcpy launch
+internal/panel            launches the Rust panel and talks to it over a fifo
 internal/state            session file and lock
 internal/bread            events to and commands from breadd
 internal/dhcp4, nm        DHCP client and NetworkManager queries
 internal/executil         running commands, with and without sudo
-panel/                    Slint loading screen, C glue and scrcpy patch
+panel/                    Rust scrcpy client, FFmpeg/SDL3 bindings and Slint loader
 android                   companion app, built with aapt2 and d8
 examples/                 bread Lua modules
 dist/                     user service and sudoers drop-in

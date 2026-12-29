@@ -1,6 +1,6 @@
-// Package panel runs the patched scrcpy window. It shows the Slint loading
-// view until Go hands over the adb serial over a fifo, then the same window
-// becomes the live phone screen.
+// Package panel runs the Rust phone panel. It shows the Slint loading view
+// until Go hands over the adb serial over a fifo, then the same window becomes
+// the live phone screen.
 package panel
 
 import (
@@ -37,12 +37,12 @@ func libDir() string {
 // unlocked (a PIN is saved); otherwise scrcpy turns the screen off after it
 // connects.
 func Start(dir string, keepOn bool) (*Panel, error) {
-	exe := filepath.Join(libDir(), "scrcpy")
-	if v := os.Getenv("BREADPAIR_SCRCPY"); v != "" {
+	exe := filepath.Join(libDir(), "panel")
+	if v := os.Getenv("BREADPAIR_PANEL"); v != "" {
 		exe = v
 	}
 	if _, err := os.Stat(exe); err != nil {
-		return nil, fmt.Errorf("patched scrcpy is not installed at %s", exe)
+		return nil, fmt.Errorf("breadpair panel is not installed at %s", exe)
 	}
 	pipe := filepath.Join(dir, "panel.pipe")
 	_ = os.Remove(pipe)
@@ -68,14 +68,15 @@ func Start(dir string, keepOn bool) (*Panel, error) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	add("SDL_VIDEO_DRIVER=wayland,x11")
+	// The SDL Wayland backend hangs and crashes knead's compositor; X11 through
+	// knead's Xwayland has been reliable. Respect a driver the user set already.
+	if os.Getenv("DISPLAY") != "" {
+		add("SDL_VIDEO_DRIVER=x11")
+	}
 	add("SDL_APP_ID=breadpair-phone")
 	add("SDL_APP_NAME=Phone")
 	add("SCRCPY_SERVER_PATH=/usr/share/scrcpy/scrcpy-server")
-	cmd.Env = append(cmd.Env,
-		"BREADPAIR_CONTROL="+pipe,
-		"BREADPAIR_PANEL_LIB="+filepath.Join(libDir(), "libbreadpair_panel.so"),
-	)
+	cmd.Env = append(cmd.Env, "BREADPAIR_CONTROL="+pipe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		log.Close()
