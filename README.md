@@ -47,6 +47,22 @@ opening and closing.
 
 ## Installation
 
+```
+bakery install breadpair
+phone setup
+```
+
+Until the first stable release it is only on the beta track
+(`bakery track set beta`, which applies to every bakery package). After a
+`bakery update`, `phone doctor` says if the root helper needs reinstalling.
+
+This installs `phone`, `breadpair-panel` and the user service. `phone setup`
+then prints the two `sudo` commands for the root helper. The Android companion
+app is not part of the bakery package yet: build it from a checkout (see "Phone
+setup" below).
+
+### From source
+
 Packages on BOS/Arch: `wpa_supplicant`, `dnsmasq`, `bluez`, `bluez-utils`,
 `iw`, `android-tools`, `scrcpy` (for `scrcpy-server`), `sdl3`, `ffmpeg`,
 `libsecret`, `libnotify`, `zenity`, `ufw`, `go`.
@@ -88,7 +104,7 @@ cargo fetch --locked --manifest-path panel/Cargo.toml
 panel/build.sh
 ```
 
-This installs `~/.local/lib/breadpair/panel`. When `DISPLAY` is set the panel
+This installs `~/.local/bin/breadpair-panel`. When `DISPLAY` is set the panel
 uses X11 through knead's Xwayland: SDL3's Wayland backend currently hangs and
 crashes knead's compositor. It does video, audio, mouse,
 keyboard, clipboard and the scrcpy shortcuts, but not recording, OTG, UHID or

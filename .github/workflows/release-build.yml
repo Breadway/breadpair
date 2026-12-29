@@ -1,0 +1,55 @@
+name: release build
+
+# The publisher on the build host puts the result on dl.breadway.dev.
+on:
+  push:
+    tags: ['v*', '!v*-rc.*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 30
+    steps:
+      - name: packages
+        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig
+      - uses: actions/checkout@v4
+      - name: test and build
+        run: |
+          go test -buildvcs=false ./...
+          CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o phone ./cmd/phone
+          cargo test --release --locked --manifest-path panel/Cargo.toml
+          cargo build --release --locked --manifest-path panel/Cargo.toml
+      - name: collect the files
+        run: |
+          mkdir out
+          cp phone out/phone-x86_64
+          cp panel/target/release/breadpair-panel out/breadpair-panel-x86_64
+          strip out/breadpair-panel-x86_64
+          for f in phone-x86_64 breadpair-panel-x86_64; do
+            sha256sum "out/$f" | cut -d' ' -f1 > "out/$f.sha256"
+          done
+          cp dist/breadpair.service LICENSE bakery.toml out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: breadpair-binaries
+          path: out/
+
+  github-release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: breadpair-binaries
+          path: out
+      - name: publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "breadpair $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" out/*

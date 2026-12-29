@@ -30,19 +30,29 @@ type Panel struct {
 	dead bool
 }
 
-func libDir() string {
+const binName = "breadpair-panel"
+
+// Path is the panel program: beside the phone binary when they were installed
+// together, otherwise in ~/.local/bin.
+func Path() string {
+	if v := os.Getenv("BREADPAIR_PANEL"); v != "" {
+		return v
+	}
+	if self, err := os.Executable(); err == nil {
+		beside := filepath.Join(filepath.Dir(self), binName)
+		if _, err := os.Stat(beside); err == nil {
+			return beside
+		}
+	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local/lib/breadpair")
+	return filepath.Join(home, ".local/bin", binName)
 }
 
 // Start opens the loader window. keepOn keeps the phone screen on while it is
 // unlocked (a PIN is saved); otherwise the panel turns the screen off after it
 // connects.
 func Start(dir string, keepOn bool) (*Panel, error) {
-	exe := filepath.Join(libDir(), "panel")
-	if v := os.Getenv("BREADPAIR_PANEL"); v != "" {
-		exe = v
-	}
+	exe := Path()
 	if _, err := os.Stat(exe); err != nil {
 		return nil, fmt.Errorf("breadpair panel is not installed at %s", exe)
 	}

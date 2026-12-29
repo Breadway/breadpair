@@ -1,0 +1,40 @@
+name: dev release build
+
+# The publisher on the build host puts the result on dl.breadway.dev.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 30
+    steps:
+      - name: packages
+        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig
+      - uses: actions/checkout@v4
+      - name: test and build
+        run: |
+          go test -buildvcs=false ./...
+          CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o phone ./cmd/phone
+          cargo test --release --locked --manifest-path panel/Cargo.toml
+          cargo build --release --locked --manifest-path panel/Cargo.toml
+      - name: collect the files
+        run: |
+          mkdir out
+          cp phone out/phone-x86_64
+          cp panel/target/release/breadpair-panel out/breadpair-panel-x86_64
+          strip out/breadpair-panel-x86_64
+          for f in phone-x86_64 breadpair-panel-x86_64; do
+            sha256sum "out/$f" | cut -d' ' -f1 > "out/$f.sha256"
+          done
+          cp dist/breadpair.service LICENSE bakery.toml out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: breadpair-dev-binaries
+          path: out/
