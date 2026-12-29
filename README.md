@@ -78,7 +78,8 @@ Run `phone setup` again after that. `dist/sudoers.d-breadpair` is the same rule
 for package installs.
 
 The panel is a Rust scrcpy client: SDL3 for the window, FFmpeg for video and
-Opus audio decoding (the GPU does the colour conversion), and the Slint loading view in the same window. It still
+Opus audio decoding (on the GPU through VAAPI where it works, in software otherwise;
+`BREADPAIR_HWDEC=0` forces software), and the Slint loading view in the same window. It still
 uses the `scrcpy-server` jar from the installed `scrcpy` package, which it
 pushes to the phone over adb. Build it once:
 

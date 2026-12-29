@@ -1,16 +1,18 @@
-//! Software H.264 decoding through FFmpeg. Frames stay in YUV; the GPU does the
-//! colour conversion.
+//! H.264 decoding through FFmpeg, on the GPU with VAAPI where it works and in
+//! software otherwise. Frames stay in YUV; the renderer converts the colours.
 
 use std::ptr;
 
 use crate::{control::VideoSize, ffi};
 
-/// The layout of one packed YUV 4:2:0 frame.
+/// The layout of one packed YUV 4:2:0 frame. The chroma is either two planes
+/// (software decoding) or one interleaved plane (NV12, from the GPU).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Picture {
     pub size: VideoSize,
     pub full_range: bool,
     pub bt709: bool,
+    pub nv12: bool,
 }
 
 impl Picture {
@@ -26,6 +28,8 @@ pub struct VideoDecoder {
     ctx: *mut ffi::AVCodecContext,
     frame: *mut ffi::AVFrame,
     packet: *mut ffi::AVPacket,
+    /// Where a GPU frame is copied to for upload.
+    copy: *mut ffi::AVFrame,
     config: Option<Vec<u8>>,
 }
 
@@ -57,6 +61,7 @@ impl VideoDecoder {
                 return Err(format!("could not set video codec parameters: {r}"));
             }
             (*ctx).flags |= ffi::AV_CODEC_FLAG_LOW_DELAY as i32;
+            use_vaapi(ctx);
             let r = ffi::avcodec_open2(ctx, codec, ptr::null_mut());
             if r < 0 {
                 let mut ctx = ctx;
@@ -65,7 +70,8 @@ impl VideoDecoder {
             }
             let frame = ffi::av_frame_alloc();
             let packet = ffi::av_packet_alloc();
-            if frame.is_null() || packet.is_null() {
+            let copy = ffi::av_frame_alloc();
+            if frame.is_null() || packet.is_null() || copy.is_null() {
                 let mut ctx = ctx;
                 ffi::avcodec_free_context(&mut ctx);
                 if !frame.is_null() {
@@ -76,12 +82,17 @@ impl VideoDecoder {
                     let mut p = packet;
                     ffi::av_packet_free(&mut p);
                 }
+                if !copy.is_null() {
+                    let mut c = copy;
+                    ffi::av_frame_free(&mut c);
+                }
                 return Err("could not allocate decoder buffers".into());
             }
             Ok(Self {
                 ctx,
                 frame,
                 packet,
+                copy,
                 config: None,
             })
         }
@@ -166,25 +177,48 @@ impl VideoDecoder {
 
     unsafe fn pack_frame(&mut self, out: &mut Vec<u8>) -> Result<Picture, String> {
         unsafe {
-            let frame = &*self.frame;
-            let (w, h) = (frame.width, frame.height);
-            if w <= 0 || h <= 0 {
-                return Err("decoder returned an empty frame".into());
+            let mut frame = &*self.frame;
+            let (full_range, bt709) = (
+                frame.color_range == ffi::AVColorRange_AVCOL_RANGE_JPEG
+                    || frame.format == ffi::AVPixelFormat_AV_PIX_FMT_YUVJ420P,
+                frame.colorspace == ffi::AVColorSpace_AVCOL_SPC_BT709,
+            );
+            if frame.format == ffi::AVPixelFormat_AV_PIX_FMT_VAAPI {
+                ffi::av_frame_unref(self.copy);
+                let r = ffi::av_hwframe_transfer_data(self.copy, self.frame, 0);
+                if r < 0 {
+                    return Err(format!("could not copy a frame from the GPU: {r}"));
+                }
+                frame = &*self.copy;
             }
-            if frame.format != ffi::AVPixelFormat_AV_PIX_FMT_YUV420P
+            let nv12 = frame.format == ffi::AVPixelFormat_AV_PIX_FMT_NV12;
+            if !nv12
+                && frame.format != ffi::AVPixelFormat_AV_PIX_FMT_YUV420P
                 && frame.format != ffi::AVPixelFormat_AV_PIX_FMT_YUVJ420P
             {
                 return Err(format!("unsupported pixel format {}", frame.format));
             }
+            let (w, h) = (frame.width, frame.height);
+            if w <= 0 || h <= 0 {
+                return Err("decoder returned an empty frame".into());
+            }
             let picture = Picture {
                 size: VideoSize::new(w as u32, h as u32),
-                full_range: frame.color_range == ffi::AVColorRange_AVCOL_RANGE_JPEG
-                    || frame.format == ffi::AVPixelFormat_AV_PIX_FMT_YUVJ420P,
-                bt709: frame.colorspace == ffi::AVColorSpace_AVCOL_SPC_BT709,
+                full_range,
+                bt709,
+                nv12,
             };
             out.clear();
             let (cw, ch) = picture.chroma();
-            for (plane, width, height) in [(0, w as usize, h as usize), (1, cw, ch), (2, cw, ch)] {
+            let planes = if nv12 {
+                [(w as usize, h as usize), (cw * 2, ch), (0, 0)]
+            } else {
+                [(w as usize, h as usize), (cw, ch), (cw, ch)]
+            };
+            for (plane, (width, height)) in planes.into_iter().enumerate() {
+                if width == 0 {
+                    continue;
+                }
                 let data = frame.data[plane];
                 let stride = frame.linesize[plane] as isize;
                 if data.is_null() {
@@ -200,6 +234,57 @@ impl VideoDecoder {
     }
 }
 
+/// Attaches a VAAPI device to the decoder if there is one. BREADPAIR_HWDEC=0
+/// keeps it in software.
+unsafe fn use_vaapi(ctx: *mut ffi::AVCodecContext) {
+    if std::env::var("BREADPAIR_HWDEC").as_deref() == Ok("0") {
+        return;
+    }
+    unsafe {
+        let mut device = ptr::null_mut();
+        let r = ffi::av_hwdevice_ctx_create(
+            &mut device,
+            ffi::AVHWDeviceType_AV_HWDEVICE_TYPE_VAAPI,
+            ptr::null(),
+            ptr::null_mut(),
+            0,
+        );
+        if r < 0 {
+            eprintln!("warning: no VAAPI device ({r}); decoding in software");
+            return;
+        }
+        // The decoder takes over this reference.
+        (*ctx).hw_device_ctx = device;
+        (*ctx).get_format = Some(pick_format);
+    }
+}
+
+/// FFmpeg offers the formats it can produce, best first. If VAAPI cannot take
+/// the stream it asks again without it, which lands on a software format.
+unsafe extern "C" fn pick_format(
+    _ctx: *mut ffi::AVCodecContext,
+    offered: *const ffi::AVPixelFormat,
+) -> ffi::AVPixelFormat {
+    let mut software = ffi::AVPixelFormat_AV_PIX_FMT_NONE;
+    let mut at = offered;
+    unsafe {
+        while *at != ffi::AVPixelFormat_AV_PIX_FMT_NONE {
+            if *at == ffi::AVPixelFormat_AV_PIX_FMT_VAAPI {
+                eprintln!("info: decoding video on the GPU");
+                return *at;
+            }
+            if *at == ffi::AVPixelFormat_AV_PIX_FMT_YUV420P
+                || *at == ffi::AVPixelFormat_AV_PIX_FMT_YUVJ420P
+            {
+                software = *at;
+            }
+            at = at.add(1);
+        }
+    }
+    eprintln!("info: decoding video in software");
+    software
+}
+
 impl Drop for VideoDecoder {
     fn drop(&mut self) {
         unsafe {
@@ -210,6 +295,10 @@ impl Drop for VideoDecoder {
             if !self.frame.is_null() {
                 let mut f = self.frame;
                 ffi::av_frame_free(&mut f);
+            }
+            if !self.copy.is_null() {
+                let mut c = self.copy;
+                ffi::av_frame_free(&mut c);
             }
             if !self.ctx.is_null() {
                 let mut c = self.ctx;

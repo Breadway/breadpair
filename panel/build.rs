@@ -24,6 +24,7 @@ fn main() {
         "SDL_DestroyTexture",
         "SDL_UpdateTexture",
         "SDL_UpdateYUVTexture",
+        "SDL_UpdateNVTexture",
         "SDL_RenderTexture",
         "SDL_CreateProperties",
         "SDL_SetNumberProperty",
@@ -54,6 +55,8 @@ fn main() {
         "avcodec_parameters_alloc",
         "avcodec_parameters_free",
         "avcodec_parameters_to_context",
+        "av_hwdevice_ctx_create",
+        "av_hwframe_transfer_data",
         "av_packet_alloc",
         "av_packet_free",
         "av_packet_unref",
@@ -78,6 +81,7 @@ fn main() {
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/frame.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>

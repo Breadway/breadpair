@@ -10,8 +10,9 @@ the client pushes to `/data/local/tmp/scrcpy-server.jar`.
   server with `tunnel_forward=true`, `audio=true`, `scid`, `stay_awake` and
   `keep_active`, then connects the video, audio and control sockets.
 - **Video**: reads the 12-byte packet headers, remembers the H.264 config
-  packet and prepends it to key frames, decodes with FFmpeg's H.264 decoder and
-  uploads the YUV planes to an SDL texture, so the GPU converts the colours.
+  packet and prepends it to key frames, decodes with FFmpeg's H.264 decoder, using
+  VAAPI when it can, and uploads the YUV planes to an SDL texture, so the GPU
+  converts the colours.
 - **Audio**: decodes Opus packets with FFmpeg and resamples to 48 kHz stereo
   S16 for an SDL3 audio stream.
 - **Input**: sends scrcpy control messages for touch/mouse events, scroll,
@@ -29,7 +30,8 @@ fifo (`step`, `status`, `theme`, `serial`, `show`, `error`).
 
 ## Deliberate limits
 
-- Software decoding only; VAAPI hardware decode is not wired up yet.
+- VAAPI frames are copied back to system memory before upload. Importing them
+  into the renderer without a copy is not done.
 - No recording, V4L2, OTG/USB, UHID, camera mirroring or gamepad support. The
   panel uses scrcpy's SDK input and audio paths only.
 - The panel uses X11 through knead's Xwayland when `DISPLAY` is set. SDL3's

@@ -161,10 +161,12 @@ unsafe fn video_texture(
             ffi::SDL_SetNumberProperty(props, name.as_ptr(), value);
         };
         set(c"SDL.texture.create.colorspace", colorspace as i64);
-        set(
-            c"SDL.texture.create.format",
-            ffi::SDL_PixelFormat_SDL_PIXELFORMAT_IYUV as i64,
-        );
+        let format = if picture.nv12 {
+            ffi::SDL_PixelFormat_SDL_PIXELFORMAT_NV12
+        } else {
+            ffi::SDL_PixelFormat_SDL_PIXELFORMAT_IYUV
+        };
+        set(c"SDL.texture.create.format", format as i64);
         set(
             c"SDL.texture.create.access",
             ffi::SDL_TextureAccess_SDL_TEXTUREACCESS_STREAMING as i64,
@@ -300,17 +302,28 @@ fn run() -> Result<i32, String> {
                     let (y, chroma) = frame
                         .planes
                         .split_at(width * frame.picture.size.height as usize);
-                    let (u, v) = chroma.split_at(cw * ch);
-                    let _ = ffi::SDL_UpdateYUVTexture(
-                        video_tex,
-                        ptr::null(),
-                        y.as_ptr(),
-                        width as c_int,
-                        u.as_ptr(),
-                        cw as c_int,
-                        v.as_ptr(),
-                        cw as c_int,
-                    );
+                    if frame.picture.nv12 {
+                        let _ = ffi::SDL_UpdateNVTexture(
+                            video_tex,
+                            ptr::null(),
+                            y.as_ptr(),
+                            width as c_int,
+                            chroma.as_ptr(),
+                            (cw * 2) as c_int,
+                        );
+                    } else {
+                        let (u, v) = chroma.split_at(cw * ch);
+                        let _ = ffi::SDL_UpdateYUVTexture(
+                            video_tex,
+                            ptr::null(),
+                            y.as_ptr(),
+                            width as c_int,
+                            u.as_ptr(),
+                            cw as c_int,
+                            v.as_ptr(),
+                            cw as c_int,
+                        );
+                    }
                     have_frame = true;
                     redraw = true;
                 }
