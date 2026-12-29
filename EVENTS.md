@@ -24,6 +24,10 @@ last 1000 events in memory for replay.
 
 Silent, ongoing and group summary notifications are never sent.
 
+When the phone reconnects, a `notification` event is sent for each one that was
+posted or changed while the link was down, and `notification.removed` for each
+one that went away.
+
 ## Commands
 
 | Command | Data | Effect |

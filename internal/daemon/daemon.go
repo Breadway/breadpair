@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,10 @@ type Message struct {
 	Actions    []Action `json:"actions,omitempty"`
 	Index      int      `json:"index,omitempty"`
 	Reply      string   `json:"reply,omitempty"`
+	// Replay marks a notification the phone sends again after reconnecting.
+	// Keys lists every one it still has.
+	Replay bool     `json:"replay,omitempty"`
+	Keys   []string `json:"keys,omitempty"`
 }
 
 // Action is a notification button on the phone.
@@ -96,6 +101,7 @@ type daemon struct {
 	status Status
 	held   map[string]Message
 	order  []string
+	synced bool // the phone has listed its notifications since we started
 }
 
 // Socket is where Ask reaches the daemon.
@@ -413,6 +419,19 @@ func (d *daemon) handle(m Message) {
 	case "joined":
 		log.Printf("direct link: %s", m.Result)
 	case "notification":
+		if m.Replay {
+			m.Replay = false
+			old, ok := d.held[m.Key]
+			if ok && sameContent(old, m) {
+				return
+			}
+			// After a restart the old popups may still be up, so these are
+			// only remembered, not announced again.
+			if !d.synced {
+				d.hold(m)
+				return
+			}
+		}
 		d.hold(m)
 		d.emit("notification", map[string]any{
 			"id": m.Key, "app": m.App, "package": m.Package,
@@ -420,12 +439,29 @@ func (d *daemon) handle(m Message) {
 			"canOpen": m.HasOpen, "actions": m.Actions,
 		})
 	case "notification-removed":
-		d.forget(m.Key)
-		d.emit("notification.removed", map[string]any{"id": m.Key})
-		if d.desktop != nil {
-			d.desktop.Remove(m.Key)
+		d.remove(m.Key)
+	case "notifications-sync":
+		d.synced = true
+		for _, key := range slices.Clone(d.order) {
+			if !slices.Contains(m.Keys, key) {
+				d.remove(key)
+			}
 		}
 	}
+}
+
+func (d *daemon) remove(key string) {
+	d.forget(key)
+	d.emit("notification.removed", map[string]any{"id": key})
+	if d.desktop != nil {
+		d.desktop.Remove(key)
+	}
+}
+
+// sameContent ignores Quiet, which only says how the phone would alert.
+func sameContent(a, b Message) bool {
+	a.Quiet, b.Quiet = false, false
+	return reflect.DeepEqual(a, b)
 }
 
 // Gone implements ble.Handler. It hears about every Bluetooth device.
