@@ -77,7 +77,8 @@ go build -o phone ./cmd/phone
 phone setup
 ```
 
-`phone setup` installs `~/.local/bin/phone` and the user service.
+From source, `phone setup` installs `~/.local/bin/phone` and the user service
+(with the bakery package it leaves both alone).
 The Wi-Fi work needs root, so it also uses a root-owned helper at
 `/usr/local/libexec/breadpair-helper`. The helper is a copy of the same binary
 under that name; it accepts only its fixed actions and checks every argument.
@@ -127,7 +128,7 @@ approval on the phone.
 ### Key and window placement
 
 `phone setup` does not add the key or place the window. Bind a key to
-`~/.local/bin/phone toggle` in Hyprland. For the side panel, add this to
+`phone toggle` in Hyprland or knead. For the side panel, add this to
 `~/.config/knead/rules.json`:
 
 ```

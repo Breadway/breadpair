@@ -74,16 +74,28 @@ func Setup(ctx context.Context, adapter string) error {
 	if err != nil {
 		return err
 	}
-	bin := filepath.Join(home, ".local/bin/phone")
-	if err := installFile(self, bin, 0o755); err != nil {
-		return err
-	}
-	unitDir := filepath.Join(home, ".config/systemd/user")
-	if err := os.MkdirAll(unitDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(unitDir, "breadpair.service"), []byte(unit), 0o644); err != nil {
-		return err
+	userUnit := filepath.Join(home, ".config/systemd/user/breadpair.service")
+	if packaged(self, packagedUnits) {
+		// The package owns the program and the service. A copy made by an
+		// earlier setup would hide every update.
+		if raw, err := os.ReadFile(userUnit); err == nil && string(raw) == unit {
+			if err := os.Remove(userUnit); err != nil {
+				return err
+			}
+		}
+		if old := filepath.Join(home, ".local/bin/phone"); exists(old) {
+			fmt.Printf("note  %s hides the installed %s; remove it\n", old, self)
+		}
+	} else {
+		if err := installFile(self, filepath.Join(home, ".local/bin/phone"), 0o755); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(userUnit), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(userUnit, []byte(unit), 0o644); err != nil {
+			return err
+		}
 	}
 	if _, err := executil.Run(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 		return err
@@ -210,6 +222,24 @@ func Doctor(ctx context.Context) error {
 		return errors.New("something needs attention")
 	}
 	return nil
+}
+
+// Where a package puts the service.
+var packagedUnits = []string{"/usr/lib/systemd/user/breadpair.service", "/usr/local/lib/systemd/user/breadpair.service"}
+
+// packaged reports whether a system service already runs this program.
+func packaged(self string, units []string) bool {
+	for _, path := range units {
+		if raw, err := os.ReadFile(path); err == nil && strings.Contains(string(raw), "ExecStart="+self+" daemon\n") {
+			return true
+		}
+	}
+	return false
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func sameContent(a, b string) bool {

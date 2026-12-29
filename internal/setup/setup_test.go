@@ -1,6 +1,8 @@
 package setup
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,5 +17,18 @@ func TestRenderSudoers(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q in:\n%s", want, body)
 		}
+	}
+}
+
+func TestPackaged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "breadpair.service")
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=/usr/local/bin/phone daemon\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !packaged("/usr/local/bin/phone", []string{path}) {
+		t.Fatal("missed the packaged service")
+	}
+	if packaged("/home/me/phone", []string{path}) || packaged("/usr/local/bin/phone", nil) {
+		t.Fatal("took a source build for a package")
 	}
 }
