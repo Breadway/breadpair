@@ -52,7 +52,11 @@ impl AudioSink {
             if ffi::SDL_GetAudioStreamQueued(self.stream) > MAX_QUEUED {
                 let _ = ffi::SDL_ClearAudioStream(self.stream);
             }
-            let _ = ffi::SDL_PutAudioStreamData(self.stream, data.as_ptr() as *const c_void, data.len() as i32);
+            let _ = ffi::SDL_PutAudioStreamData(
+                self.stream,
+                data.as_ptr() as *const c_void,
+                data.len() as i32,
+            );
         }
     }
 }

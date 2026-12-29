@@ -17,8 +17,7 @@ use std::{
 
 use crate::{
     audio::{AudioDecoder, AudioSink},
-    control::VideoSize,
-    video::VideoDecoder,
+    video::{Picture, VideoDecoder},
 };
 
 // Used when `scrcpy --version` cannot be read.
@@ -42,8 +41,8 @@ pub struct Options {
 }
 
 pub struct FrameData {
-    pub size: VideoSize,
-    pub rgba: Vec<u8>,
+    pub picture: Picture,
+    pub planes: Vec<u8>,
 }
 
 pub struct Shared {
@@ -113,9 +112,10 @@ pub fn start(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         if let Err(err) = run(opts, &shared, recycle, audio_sink)
-            && !shared.stop.load(Ordering::SeqCst) {
-                shared.fail(err);
-            }
+            && !shared.stop.load(Ordering::SeqCst)
+        {
+            shared.fail(err);
+        }
         shared.stop.store(true, Ordering::SeqCst);
         shared.control.lock().unwrap().take();
     })
@@ -145,7 +145,10 @@ fn run(
         .arg(server_version())
         .arg(format!("scid={scid:08x}"))
         .arg("log_level=info")
-        .arg(format!("audio={}", if opts.audio { "true" } else { "false" }))
+        .arg(format!(
+            "audio={}",
+            if opts.audio { "true" } else { "false" }
+        ))
         .arg("tunnel_forward=true");
     if opts.stay_awake {
         cmd.arg("stay_awake=true");
@@ -153,11 +156,19 @@ fn run(
     if opts.keep_active {
         cmd.arg("keep_active=true");
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
-    guard.child = Some(cmd.spawn().map_err(|e| format!("start the server command: {e}"))?);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    guard.child = Some(
+        cmd.spawn()
+            .map_err(|e| format!("start the server command: {e}"))?,
+    );
 
     let deadline = Instant::now() + Duration::from_secs(15);
-    let child = guard.child.as_mut().ok_or("the server command is not running")?;
+    let child = guard
+        .child
+        .as_mut()
+        .ok_or("the server command is not running")?;
     let (video, audio, control) = connect_sockets(port, opts.audio, shared, deadline, child)?;
     let _ = control.set_nodelay(true);
     let _ = control.set_write_timeout(Some(Duration::from_secs(2)));
@@ -175,7 +186,9 @@ fn run(
     if let Some(audio_stream) = audio {
         let sink = audio_sink.ok_or_else(|| "audio socket without an audio sink".to_string())?;
         let shared = shared.clone();
-        handles.push(thread::spawn(move || audio_thread(audio_stream, shared, sink)));
+        handles.push(thread::spawn(move || {
+            audio_thread(audio_stream, shared, sink)
+        }));
     }
     {
         let shared = shared.clone();
@@ -184,9 +197,10 @@ fn run(
 
     while !shared.stop.load(Ordering::SeqCst) {
         if let Some(child) = guard.child.as_mut()
-            && let Ok(Some(status)) = child.try_wait() {
-                return Err(format!("the server exited unexpectedly ({status})"));
-            }
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            return Err(format!("the server exited unexpectedly ({status})"));
+        }
         let mut i = 0;
         while i < handles.len() {
             if handles[i].is_finished() {
@@ -221,7 +235,12 @@ struct ServerGuard {
 
 impl ServerGuard {
     fn new(adb: String, serial: String, port: u16) -> Self {
-        Self { adb, serial, port, child: None }
+        Self {
+            adb,
+            serial,
+            port,
+            child: None,
+        }
     }
 }
 
@@ -295,7 +314,12 @@ fn adb_push(adb: &str, serial: &str, server_path: &str, shared: &Shared) -> Resu
     adb_output(adb, serial, &["push", server_path, SERVER_REMOTE_PATH]).map(|_| ())
 }
 
-fn open_forward(adb: &str, serial: &str, socket_name: &str, shared: &Shared) -> Result<u16, String> {
+fn open_forward(
+    adb: &str,
+    serial: &str,
+    socket_name: &str,
+    shared: &Shared,
+) -> Result<u16, String> {
     let remote = format!("localabstract:{socket_name}");
     let mut last = String::from("no free port");
     for port in PORT_FIRST..=PORT_LAST {
@@ -355,7 +379,12 @@ fn connect_sockets(
         let mut s = connect_one(port, &shared.stop, deadline)?;
         let _ = s.set_read_timeout(Some(Duration::from_millis(400)));
         let mut dummy = [0u8; 1];
-        match read_exact_deadline(&mut s, &mut dummy, &shared.stop, Instant::now() + Duration::from_millis(600)) {
+        match read_exact_deadline(
+            &mut s,
+            &mut dummy,
+            &shared.stop,
+            Instant::now() + Duration::from_millis(600),
+        ) {
             Ok(()) => break s,
             Err(ReadError::Stopped) => return Err("cancelled".into()),
             Err(_) => {
@@ -425,7 +454,13 @@ fn read_exact_loop(
         match stream.read(&mut buf[off..]) {
             Ok(0) => return Err(ReadError::Eof),
             Ok(n) => off += n,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
             Err(e) => return Err(ReadError::Io(e.to_string())),
         }
     }
@@ -449,7 +484,13 @@ fn read_exact_deadline(
         match stream.read(&mut buf[off..]) {
             Ok(0) => return Err(ReadError::Eof),
             Ok(n) => off += n,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
             Err(e) => return Err(ReadError::Io(e.to_string())),
         }
     }
@@ -511,10 +552,10 @@ fn video_thread(
             out = old;
         }
         match decoder.decode(&payload, pts, key, config, &mut out) {
-            Ok(Some(size)) => {
-                let rgba = std::mem::take(&mut out);
+            Ok(Some(picture)) => {
+                let planes = std::mem::take(&mut out);
                 let mut guard = shared.video.lock().unwrap();
-                *guard = Some(FrameData { size, rgba });
+                *guard = Some(FrameData { picture, planes });
                 shared.frame_seq.fetch_add(1, Ordering::Release);
             }
             Ok(None) => {}
@@ -523,7 +564,11 @@ fn video_thread(
     }
 }
 
-fn audio_thread(mut stream: TcpStream, shared: Arc<Shared>, sink: Arc<AudioSink>) -> Result<(), String> {
+fn audio_thread(
+    mut stream: TcpStream,
+    shared: Arc<Shared>,
+    sink: Arc<AudioSink>,
+) -> Result<(), String> {
     let mut codec = [0u8; 4];
     match read_exact_loop(&mut stream, &mut codec, &shared.stop) {
         Ok(()) => {}
@@ -575,10 +620,11 @@ fn audio_thread(mut stream: TcpStream, shared: Arc<Shared>, sink: Arc<AudioSink>
             continue;
         }
         if let Some(dec) = decoder.as_mut()
-            && let Err(e) = dec.decode(&payload, &sink) {
-                eprintln!("warning: audio decode: {e}");
-                decoder = None;
-            }
+            && let Err(e) = dec.decode(&payload, &sink)
+        {
+            eprintln!("warning: audio decode: {e}");
+            decoder = None;
+        }
     }
 }
 
@@ -610,7 +656,11 @@ fn control_reader(mut stream: TcpStream, shared: Arc<Shared>) -> Result<(), Stri
                         Err(e) => return Err(format!("clipboard text: {e}")),
                     }
                 }
-                shared.clipboard.lock().unwrap().push(String::from_utf8_lossy(&data).into_owned());
+                shared
+                    .clipboard
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&data).into_owned());
             }
             1 => {
                 let mut seq = [0u8; 8];
@@ -648,7 +698,10 @@ mod tests {
 
     #[test]
     fn reads_the_scrcpy_version() {
-        assert_eq!(parse_version("scrcpy 5.1 <https://example>\n\nDependencies").as_deref(), Some("5.1"));
+        assert_eq!(
+            parse_version("scrcpy 5.1 <https://example>\n\nDependencies").as_deref(),
+            Some("5.1")
+        );
         assert_eq!(parse_version("error"), None);
     }
 }

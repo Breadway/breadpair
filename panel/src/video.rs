@@ -1,15 +1,31 @@
-//! Software H.264 decoding through FFmpeg, with swscale to RGBA.
+//! Software H.264 decoding through FFmpeg. Frames stay in YUV; the GPU does the
+//! colour conversion.
 
 use std::ptr;
 
 use crate::{control::VideoSize, ffi};
 
+/// The layout of one packed YUV 4:2:0 frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    pub size: VideoSize,
+    pub full_range: bool,
+    pub bt709: bool,
+}
+
+impl Picture {
+    pub fn chroma(&self) -> (usize, usize) {
+        (
+            self.size.width.div_ceil(2) as usize,
+            self.size.height.div_ceil(2) as usize,
+        )
+    }
+}
+
 pub struct VideoDecoder {
     ctx: *mut ffi::AVCodecContext,
     frame: *mut ffi::AVFrame,
     packet: *mut ffi::AVPacket,
-    sws: *mut ffi::SwsContext,
-    sws_key: (i32, i32, i32),
     config: Option<Vec<u8>>,
 }
 
@@ -66,16 +82,14 @@ impl VideoDecoder {
                 ctx,
                 frame,
                 packet,
-                sws: ptr::null_mut(),
-                sws_key: (0, 0, -1),
                 config: None,
             })
         }
     }
 
     /// Decodes one packet. Config packets are remembered and prepended to key
-    /// frames, matching scrcpy's demuxer. Returns the decoded RGBA frame in
-    /// `out`, with its size, if one came out.
+    /// frames, matching scrcpy's demuxer. If a frame came out, its planes are
+    /// packed into `out` (Y, then U, then V) and its layout is returned.
     pub fn decode(
         &mut self,
         payload: &[u8],
@@ -83,7 +97,7 @@ impl VideoDecoder {
         key: bool,
         config: bool,
         out: &mut Vec<u8>,
-    ) -> Result<Option<VideoSize>, String> {
+    ) -> Result<Option<Picture>, String> {
         if config {
             self.config = Some(payload.to_vec());
             return Ok(None);
@@ -134,7 +148,7 @@ impl VideoDecoder {
         }
     }
 
-    unsafe fn drain(&mut self, out: &mut Vec<u8>) -> Result<Option<VideoSize>, String> {
+    unsafe fn drain(&mut self, out: &mut Vec<u8>) -> Result<Option<Picture>, String> {
         let mut latest = None;
         loop {
             let ret = unsafe { ffi::avcodec_receive_frame(self.ctx, self.frame) };
@@ -144,62 +158,44 @@ impl VideoDecoder {
             if ret < 0 {
                 return Err(format!("could not receive a video frame: {ret}"));
             }
-            let size = unsafe { self.scale_frame(out)? };
-            latest = Some(size);
+            latest = Some(unsafe { self.pack_frame(out)? });
             unsafe { ffi::av_frame_unref(self.frame) };
         }
         Ok(latest)
     }
 
-    unsafe fn scale_frame(&mut self, out: &mut Vec<u8>) -> Result<VideoSize, String> {
+    unsafe fn pack_frame(&mut self, out: &mut Vec<u8>) -> Result<Picture, String> {
         unsafe {
-            let w = (*self.frame).width;
-            let h = (*self.frame).height;
-            let fmt = (*self.frame).format;
+            let frame = &*self.frame;
+            let (w, h) = (frame.width, frame.height);
             if w <= 0 || h <= 0 {
                 return Err("decoder returned an empty frame".into());
             }
-            if (*self.frame).data[0].is_null() {
-                return Err("decoder returned a frame without pixels".into());
+            if frame.format != ffi::AVPixelFormat_AV_PIX_FMT_YUV420P
+                && frame.format != ffi::AVPixelFormat_AV_PIX_FMT_YUVJ420P
+            {
+                return Err(format!("unsupported pixel format {}", frame.format));
             }
-            let key = (w, h, fmt);
-            if self.sws.is_null() || self.sws_key != key {
-                if !self.sws.is_null() {
-                    ffi::sws_freeContext(self.sws);
+            let picture = Picture {
+                size: VideoSize::new(w as u32, h as u32),
+                full_range: frame.color_range == ffi::AVColorRange_AVCOL_RANGE_JPEG
+                    || frame.format == ffi::AVPixelFormat_AV_PIX_FMT_YUVJ420P,
+                bt709: frame.colorspace == ffi::AVColorSpace_AVCOL_SPC_BT709,
+            };
+            out.clear();
+            let (cw, ch) = picture.chroma();
+            for (plane, width, height) in [(0, w as usize, h as usize), (1, cw, ch), (2, cw, ch)] {
+                let data = frame.data[plane];
+                let stride = frame.linesize[plane] as isize;
+                if data.is_null() {
+                    return Err("decoder returned a frame without pixels".into());
                 }
-                self.sws = ffi::sws_getContext(
-                    w,
-                    h,
-                    fmt as ffi::AVPixelFormat,
-                    w,
-                    h,
-                    ffi::AVPixelFormat_AV_PIX_FMT_RGBA,
-                    ffi::SwsFlags_SWS_BILINEAR as i32,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null(),
-                );
-                if self.sws.is_null() {
-                    return Err("could not create the video scaler".into());
+                for row in 0..height {
+                    let line = data.offset(row as isize * stride);
+                    out.extend_from_slice(std::slice::from_raw_parts(line, width));
                 }
-                self.sws_key = key;
             }
-            out.resize((w as usize) * (h as usize) * 4, 0);
-            let mut dst_data = [out.as_mut_ptr(); 4];
-            let mut dst_linesize = [w * 4; 4];
-            let r = ffi::sws_scale(
-                self.sws,
-                (*self.frame).data.as_ptr() as *const *const u8,
-                (*self.frame).linesize.as_ptr(),
-                0,
-                h,
-                dst_data.as_mut_ptr(),
-                dst_linesize.as_mut_ptr(),
-            );
-            if r != h {
-                return Err(format!("video scaler returned {r} rows, expected {h}"));
-            }
-            Ok(VideoSize::new(w as u32, h as u32))
+            Ok(picture)
         }
     }
 }
@@ -207,9 +203,6 @@ impl VideoDecoder {
 impl Drop for VideoDecoder {
     fn drop(&mut self) {
         unsafe {
-            if !self.sws.is_null() {
-                ffi::sws_freeContext(self.sws);
-            }
             if !self.packet.is_null() {
                 let mut p = self.packet;
                 ffi::av_packet_free(&mut p);
@@ -225,4 +218,3 @@ impl Drop for VideoDecoder {
         }
     }
 }
-

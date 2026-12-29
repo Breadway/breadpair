@@ -69,7 +69,11 @@ impl Input {
         };
         let action_button = control::map_buttons(1 << (button - 1));
         shared.send_control(&control::inject_touch(
-            if down { control::ACTION_DOWN } else { control::ACTION_UP },
+            if down {
+                control::ACTION_DOWN
+            } else {
+                control::ACTION_UP
+            },
             control::POINTER_MOUSE,
             x,
             y,
@@ -88,21 +92,23 @@ impl Input {
                 ffi::SDL_EventType_SDL_EVENT_MOUSE_MOTION => {
                     let e = event.motion;
                     if self.buttons & control::BUTTON_PRIMARY != 0
-                        && let Some((x, y, size)) = self.map(e.x, e.y, true) {
-                            let buttons = control::map_buttons(self.buttons);
-                            shared.send_control(&control::inject_touch(
-                                control::MOTION_MOVE,
-                                control::POINTER_MOUSE,
-                                x,
-                                y,
-                                size,
-                                1.0,
-                                0,
-                                buttons,
-                            ));
-                        }
+                        && let Some((x, y, size)) = self.map(e.x, e.y, true)
+                    {
+                        let buttons = control::map_buttons(self.buttons);
+                        shared.send_control(&control::inject_touch(
+                            control::MOTION_MOVE,
+                            control::POINTER_MOUSE,
+                            x,
+                            y,
+                            size,
+                            1.0,
+                            0,
+                            buttons,
+                        ));
+                    }
                 }
-                ffi::SDL_EventType_SDL_EVENT_MOUSE_BUTTON_DOWN | ffi::SDL_EventType_SDL_EVENT_MOUSE_BUTTON_UP => {
+                ffi::SDL_EventType_SDL_EVENT_MOUSE_BUTTON_DOWN
+                | ffi::SDL_EventType_SDL_EVENT_MOUSE_BUTTON_UP => {
                     let e = event.button;
                     let button = e.button as u32;
                     let down = e.down;
@@ -116,14 +122,30 @@ impl Input {
                         self.touch_button(button, down, e.x, e.y, shared);
                         return false;
                     }
-                    let action = if down { control::ACTION_DOWN } else { control::ACTION_UP };
+                    let action = if down {
+                        control::ACTION_DOWN
+                    } else {
+                        control::ACTION_UP
+                    };
                     match button {
-                        ffi::SDL_BUTTON_RIGHT => shared.send_control(&control::back_or_screen_on(action)),
+                        ffi::SDL_BUTTON_RIGHT => {
+                            shared.send_control(&control::back_or_screen_on(action))
+                        }
                         ffi::SDL_BUTTON_MIDDLE => {
-                            shared.send_control(&control::inject_keycode(action, control::KEY_HOME, 0, 0));
+                            shared.send_control(&control::inject_keycode(
+                                action,
+                                control::KEY_HOME,
+                                0,
+                                0,
+                            ));
                         }
                         ffi::SDL_BUTTON_X1 => {
-                            shared.send_control(&control::inject_keycode(action, control::KEY_APP_SWITCH, 0, 0));
+                            shared.send_control(&control::inject_keycode(
+                                action,
+                                control::KEY_APP_SWITCH,
+                                0,
+                                0,
+                            ));
                         }
                         _ => {
                             if down {
@@ -150,14 +172,15 @@ impl Input {
                     }
                     let e = event.text;
                     if !e.text.is_null()
-                        && let Ok(text) = CStr::from_ptr(e.text).to_str() {
-                            // Letters and space are sent as key events.
-                            let handled_by_key = text.len() == 1
-                                && (text.as_bytes()[0].is_ascii_alphabetic() || text == " ");
-                            if !text.is_empty() && !handled_by_key {
-                                shared.send_control(&control::inject_text(text));
-                            }
+                        && let Ok(text) = CStr::from_ptr(e.text).to_str()
+                    {
+                        // Letters and space are sent as key events.
+                        let handled_by_key = text.len() == 1
+                            && (text.as_bytes()[0].is_ascii_alphabetic() || text == " ");
+                        if !text.is_empty() && !handled_by_key {
+                            shared.send_control(&control::inject_text(text));
                         }
+                    }
                 }
                 _ => {}
             }
@@ -174,10 +197,15 @@ impl Input {
             mods |= ffi::SDL_KMOD_RALT;
         }
         let shortcut_mask = ffi::SDL_KMOD_LALT | ffi::SDL_KMOD_LGUI;
-        let is_shortcut = mods & shortcut_mask != 0 || matches!(key, ffi::SDLK_LALT | ffi::SDLK_LGUI);
+        let is_shortcut =
+            mods & shortcut_mask != 0 || matches!(key, ffi::SDLK_LALT | ffi::SDLK_LGUI);
         if is_shortcut {
             let shift = mods & ffi::SDL_KMOD_SHIFT != 0;
-            let action = if down { control::ACTION_DOWN } else { control::ACTION_UP };
+            let action = if down {
+                control::ACTION_DOWN
+            } else {
+                control::ACTION_UP
+            };
             match key {
                 ffi::SDLK_Q => {
                     if down {
@@ -191,22 +219,42 @@ impl Input {
                 }
                 ffi::SDLK_H => {
                     if !shift && !repeat {
-                        shared.send_control(&control::inject_keycode(action, control::KEY_HOME, 0, 0));
+                        shared.send_control(&control::inject_keycode(
+                            action,
+                            control::KEY_HOME,
+                            0,
+                            0,
+                        ));
                     }
                 }
                 ffi::SDLK_S => {
                     if !shift && !repeat {
-                        shared.send_control(&control::inject_keycode(action, control::KEY_APP_SWITCH, 0, 0));
+                        shared.send_control(&control::inject_keycode(
+                            action,
+                            control::KEY_APP_SWITCH,
+                            0,
+                            0,
+                        ));
                     }
                 }
                 ffi::SDLK_M => {
                     if !shift && !repeat {
-                        shared.send_control(&control::inject_keycode(action, control::KEY_MENU, 0, 0));
+                        shared.send_control(&control::inject_keycode(
+                            action,
+                            control::KEY_MENU,
+                            0,
+                            0,
+                        ));
                     }
                 }
                 ffi::SDLK_P => {
                     if !shift && !repeat {
-                        shared.send_control(&control::inject_keycode(action, control::KEY_POWER, 0, 0));
+                        shared.send_control(&control::inject_keycode(
+                            action,
+                            control::KEY_POWER,
+                            0,
+                            0,
+                        ));
                     }
                 }
                 ffi::SDLK_O => {
@@ -231,14 +279,16 @@ impl Input {
                     }
                 }
                 ffi::SDLK_V => {
-                    if down && !repeat
-                        && let Some(text) = host_clipboard() {
-                            if shift {
-                                shared.send_control(&control::inject_text(&text));
-                            } else {
-                                shared.send_control(&control::set_clipboard(0, true, &text));
-                            }
+                    if down
+                        && !repeat
+                        && let Some(text) = host_clipboard()
+                    {
+                        if shift {
+                            shared.send_control(&control::inject_text(&text));
+                        } else {
+                            shared.send_control(&control::set_clipboard(0, true, &text));
                         }
+                    }
                 }
                 ffi::SDLK_N => {
                     if down && !repeat {
@@ -249,28 +299,41 @@ impl Input {
                         }
                     }
                 }
-                ffi::SDLK_R
-                    if down && !repeat => {
-                        if shift {
-                            shared.send_control(&control::reset_video());
-                        } else {
-                            shared.send_control(&control::rotate_device());
-                        }
+                ffi::SDLK_R if down && !repeat => {
+                    if shift {
+                        shared.send_control(&control::reset_video());
+                    } else {
+                        shared.send_control(&control::rotate_device());
                     }
+                }
                 _ => {}
             }
             return false;
         }
         let ctrl = mods & ffi::SDL_KMOD_CTRL != 0;
         // As scrcpy does: give the phone the desktop clipboard before it pastes.
-        if ctrl && down && !repeat && key == ffi::SDLK_V && mods & ffi::SDL_KMOD_SHIFT == 0
-            && let Some(text) = host_clipboard() {
-                shared.send_control(&control::set_clipboard(0, false, &text));
-            }
+        if ctrl
+            && down
+            && !repeat
+            && key == ffi::SDLK_V
+            && mods & ffi::SDL_KMOD_SHIFT == 0
+            && let Some(text) = host_clipboard()
+        {
+            shared.send_control(&control::set_clipboard(0, false, &text));
+        }
         if let Some(keycode) = control::keycode_for(key, ctrl) {
-            let action = if down { control::ACTION_DOWN } else { control::ACTION_UP };
+            let action = if down {
+                control::ACTION_DOWN
+            } else {
+                control::ACTION_UP
+            };
             let repeat = if down && repeat { 1 } else { 0 };
-            shared.send_control(&control::inject_keycode(action, keycode, repeat, control::meta_state(mods)));
+            shared.send_control(&control::inject_keycode(
+                action,
+                keycode,
+                repeat,
+                control::meta_state(mods),
+            ));
         }
         false
     }
