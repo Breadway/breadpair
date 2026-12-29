@@ -2,3 +2,7 @@
 #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code, clippy::all)]
 
 include!(concat!(env!("OUT_DIR"), "/ffi.rs"));
+
+// FFmpeg defines these as macros, which bindgen does not translate.
+pub const EAGAIN: i32 = -11;
+pub const EOF: i32 = -541_478_725;

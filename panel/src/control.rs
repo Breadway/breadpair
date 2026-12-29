@@ -20,7 +20,6 @@ pub const ACTION_UP: u8 = 1;
 pub const MOTION_MOVE: u8 = 2;
 // Android keycodes used by the panel.
 pub const KEY_HOME: u32 = 3;
-pub const KEY_BACK: u32 = 4;
 pub const KEY_0: u32 = 7;
 pub const KEY_DPAD_UP: u32 = 19;
 pub const KEY_DPAD_DOWN: u32 = 20;
@@ -218,6 +217,7 @@ pub fn inject_text(text: &str) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)] // one per field of the wire message
 pub fn inject_touch(
     action: u8,
     pointer_id: u64,
@@ -314,7 +314,6 @@ pub fn map_buttons(state: u32) -> u32 {
     }
     out
 }
-
 
 #[cfg(test)]
 mod tests {

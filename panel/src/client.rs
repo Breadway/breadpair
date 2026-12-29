@@ -21,6 +21,7 @@ use crate::{
     video::VideoDecoder,
 };
 
+// Used when `scrcpy --version` cannot be read.
 const SERVER_VERSION: &str = "5.1";
 const SERVER_REMOTE_PATH: &str = "/data/local/tmp/scrcpy-server.jar";
 const CODEC_H264: u32 = 0x6832_3634;
@@ -71,10 +72,14 @@ impl Shared {
 
     pub fn send_control(&self, msg: &[u8]) {
         let mut guard = self.control.lock().unwrap();
-        if let Some(stream) = guard.as_mut() {
-            if let Err(e) = stream.write_all(msg) {
-                eprintln!("ERROR: control write: {e}");
-            }
+        let Some(stream) = guard.as_mut() else {
+            return;
+        };
+        if let Err(e) = stream.write_all(msg) {
+            // Part of a message may be on the wire, so the stream is unusable.
+            guard.take();
+            drop(guard);
+            self.fail(format!("lost the control connection: {e}"));
         }
     }
 
@@ -107,11 +112,10 @@ pub fn start(
     audio_sink: Option<Arc<AudioSink>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        if let Err(err) = run(opts, &shared, recycle, audio_sink) {
-            if !shared.stop.load(Ordering::SeqCst) {
+        if let Err(err) = run(opts, &shared, recycle, audio_sink)
+            && !shared.stop.load(Ordering::SeqCst) {
                 shared.fail(err);
             }
-        }
         shared.stop.store(true, Ordering::SeqCst);
         shared.control.lock().unwrap().take();
     })
@@ -138,7 +142,7 @@ fn run(
         .arg("app_process")
         .arg("/")
         .arg("com.genymobile.scrcpy.Server")
-        .arg(SERVER_VERSION)
+        .arg(server_version())
         .arg(format!("scid={scid:08x}"))
         .arg("log_level=info")
         .arg(format!("audio={}", if opts.audio { "true" } else { "false" }))
@@ -153,7 +157,8 @@ fn run(
     guard.child = Some(cmd.spawn().map_err(|e| format!("start the server command: {e}"))?);
 
     let deadline = Instant::now() + Duration::from_secs(15);
-    let (video, audio, control) = connect_sockets(port, opts.audio, shared, deadline)?;
+    let child = guard.child.as_mut().ok_or("the server command is not running")?;
+    let (video, audio, control) = connect_sockets(port, opts.audio, shared, deadline, child)?;
     let _ = control.set_nodelay(true);
     let _ = control.set_write_timeout(Some(Duration::from_secs(2)));
     let writer = control
@@ -178,11 +183,10 @@ fn run(
     }
 
     while !shared.stop.load(Ordering::SeqCst) {
-        if let Some(child) = guard.child.as_mut() {
-            if let Ok(Some(status)) = child.try_wait() {
+        if let Some(child) = guard.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait() {
                 return Err(format!("the server exited unexpectedly ({status})"));
             }
-        }
         let mut i = 0;
         while i < handles.len() {
             if handles[i].is_finished() {
@@ -237,6 +241,25 @@ impl Drop for ServerGuard {
             .stderr(Stdio::null())
             .status();
     }
+}
+
+/// The server refuses a client whose version differs from its own, so take the
+/// version from the installed package.
+fn server_version() -> String {
+    Command::new("scrcpy")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|out| parse_version(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_else(|| SERVER_VERSION.into())
+}
+
+fn parse_version(output: &str) -> Option<String> {
+    let mut words = output.lines().next()?.split_whitespace();
+    if words.next()? != "scrcpy" {
+        return None;
+    }
+    words.next().map(str::to_string)
 }
 
 fn adb_bin() -> String {
@@ -323,6 +346,7 @@ fn connect_sockets(
     audio: bool,
     shared: &Shared,
     deadline: Instant,
+    server: &mut Child,
 ) -> Result<(TcpStream, Option<TcpStream>, TcpStream), String> {
     // Video is the first socket. The server writes one dummy byte when it
     // accepts this socket, then waits for the audio and control connections
@@ -335,9 +359,14 @@ fn connect_sockets(
             Ok(()) => break s,
             Err(ReadError::Stopped) => return Err("cancelled".into()),
             Err(_) => {
+                if let Ok(Some(status)) = server.try_wait() {
+                    return Err(format!("the server exited before connecting ({status})"));
+                }
                 if Instant::now() >= deadline {
                     return Err("the server did not accept the video connection".into());
                 }
+                // adb accepts and then closes until the server is listening.
+                thread::sleep(Duration::from_millis(40));
             }
         }
     };
@@ -502,16 +531,21 @@ fn audio_thread(mut stream: TcpStream, shared: Arc<Shared>, sink: Arc<AudioSink>
         Err(e) => return Err(format!("audio: {e}")),
     }
     let codec = u32::from_be_bytes(codec);
+    if codec == 0 {
+        // The device cannot capture audio. The mirror carries on without it.
+        eprintln!("warning: the phone is not sending audio");
+        return Ok(());
+    }
+    if codec == 1 {
+        return Err("audio stream configuration error on the device".into());
+    }
     if codec != CODEC_OPUS {
-        if codec == 0 || codec == 1 {
-            return Err("audio stream unavailable on the device".into());
-        }
         return Err(format!("unsupported audio codec 0x{codec:08x}"));
     }
     let mut decoder = match AudioDecoder::new() {
         Ok(d) => Some(d),
         Err(e) => {
-            eprintln!("ERROR: audio decoder unavailable: {e}");
+            eprintln!("warning: audio decoder unavailable: {e}");
             None
         }
     };
@@ -540,12 +574,11 @@ fn audio_thread(mut stream: TcpStream, shared: Arc<Shared>, sink: Arc<AudioSink>
         if pts_flags & FLAG_CONFIG != 0 {
             continue;
         }
-        if let Some(dec) = decoder.as_mut() {
-            if let Err(e) = dec.decode(&payload, &sink) {
-                eprintln!("ERROR: audio decode: {e}");
+        if let Some(dec) = decoder.as_mut()
+            && let Err(e) = dec.decode(&payload, &sink) {
+                eprintln!("warning: audio decode: {e}");
                 decoder = None;
             }
-        }
     }
 }
 
@@ -606,5 +639,16 @@ fn control_reader(mut stream: TcpStream, shared: Arc<Shared>) -> Result<(), Stri
             }
             other => return Err(format!("unknown device message type {other}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_scrcpy_version() {
+        assert_eq!(parse_version("scrcpy 5.1 <https://example>\n\nDependencies").as_deref(), Some("5.1"));
+        assert_eq!(parse_version("error"), None);
     }
 }
