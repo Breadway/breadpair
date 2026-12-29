@@ -19,7 +19,10 @@ public class Notifications extends NotificationListenerService {
     private static final int MAX_TEXT = 1000;
     private static volatile Notifications live;
 
-    @Override public void onListenerConnected() { live = this; }
+    @Override public void onListenerConnected() {
+        live = this;
+        replay();
+    }
     @Override public void onListenerDisconnected() { live = null; }
 
     /** Dismisses one notification on the phone, after the laptop did. */
@@ -28,21 +31,51 @@ public class Notifications extends NotificationListenerService {
         if (n != null) n.cancelNotification(key);
     }
 
+    /**
+     * Sends everything still showing, then the list of keys, so the laptop
+     * catches up on what was posted or removed while the link was down.
+     */
+    static void replay() {
+        Notifications n = live;
+        if (n == null) return;
+        StatusBarNotification[] all = n.getActiveNotifications();
+        RankingMap ranking = n.getCurrentRanking();
+        if (all == null || ranking == null) return;
+        JSONArray keys = new JSONArray();
+        try {
+            for (StatusBarNotification sbn : all) {
+                JSONObject m = n.describe(sbn, ranking);
+                if (m == null) continue;
+                keys.put(sbn.getKey());
+                CompanionService.post(m.put("replay", true));
+            }
+            CompanionService.post(new JSONObject().put("t", "notifications-sync").put("keys", keys));
+        } catch (JSONException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn, RankingMap ranking) {
+        JSONObject m = describe(sbn, ranking);
+        if (m != null) CompanionService.post(m);
+    }
+
+    /** The message for one notification, or null for one that stays on the phone. */
+    private JSONObject describe(StatusBarNotification sbn, RankingMap ranking) {
         Notification n = sbn.getNotification();
         int skip = Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE
                 | Notification.FLAG_GROUP_SUMMARY | Notification.FLAG_LOCAL_ONLY;
-        if ((n.flags & skip) != 0 || sbn.getPackageName().equals(getPackageName())) return;
+        if ((n.flags & skip) != 0 || sbn.getPackageName().equals(getPackageName())) return null;
         Ranking r = new Ranking();
         // Silent and minimised ones stay on the phone.
         if (ranking.getRanking(sbn.getKey(), r)
-                && r.getImportance() < android.app.NotificationManager.IMPORTANCE_DEFAULT) return;
+                && r.getImportance() < android.app.NotificationManager.IMPORTANCE_DEFAULT) return null;
         Bundle x = n.extras;
         CharSequence text = x.getCharSequence(Notification.EXTRA_BIG_TEXT);
         if (text == null) text = x.getCharSequence(Notification.EXTRA_TEXT);
         String title = cut(x.getCharSequence(Notification.EXTRA_TITLE));
-        if (title.isEmpty() && cut(text).isEmpty()) return;
+        if (title.isEmpty() && cut(text).isEmpty()) return null;
         JSONArray list = new JSONArray();
         Notification.Action[] acts = n.actions;
         if (acts != null) {
@@ -61,7 +94,7 @@ public class Notifications extends NotificationListenerService {
             }
         }
         try {
-            CompanionService.post(new JSONObject()
+            return new JSONObject()
                     .put("t", "notification")
                     .put("key", sbn.getKey())
                     .put("package", sbn.getPackageName())
@@ -70,7 +103,7 @@ public class Notifications extends NotificationListenerService {
                     .put("text", cut(text))
                     .put("quiet", (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0)
                     .put("hasOpen", n.contentIntent != null)
-                    .put("actions", list));
+                    .put("actions", list);
         } catch (JSONException e) {
             throw new AssertionError(e);
         }

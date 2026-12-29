@@ -8,7 +8,7 @@ mod video;
 
 use std::{
     env,
-    ffi::{CString, c_char, c_int, c_void},
+    ffi::{CString, c_int, c_void},
     fs::File,
     io::{ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
@@ -162,7 +162,7 @@ fn run() -> Result<i32, String> {
         if !ffi::SDL_InitSubSystem(ffi::SDL_INIT_VIDEO) {
             return Err(format!("SDL video: {}", sdl_error()));
         }
-        ffi::SDL_SetHint(b"SDL_APP_ID\0".as_ptr() as *const c_char, b"breadpair-phone\0".as_ptr() as *const c_char);
+        ffi::SDL_SetHint(c"SDL_APP_ID".as_ptr(), c"breadpair-phone".as_ptr());
     }
 
     let mut audio_sink: Option<Arc<AudioSink>> = None;
@@ -205,8 +205,6 @@ fn run() -> Result<i32, String> {
     let mut have_frame = false;
     let mut video_visible = false;
     let mut turn_screen_off_sent = false;
-    let mut pixel_size;
-    let mut logical_size;
     let mut last_loader_draw: Option<Instant> = None;
     let mut redraw = true;
     let mut quit = false;
@@ -222,8 +220,8 @@ fn run() -> Result<i32, String> {
         }
 
         fifo.poll(&mut loader);
-        if client_handle.is_none() {
-            if let Some(serial) = fifo.serial.clone() {
+        if client_handle.is_none()
+            && let Some(serial) = fifo.serial.clone() {
                 let opts = client::Options {
                     serial,
                     server_path: server_path(),
@@ -233,7 +231,6 @@ fn run() -> Result<i32, String> {
                 };
                 client_handle = Some(client::start(opts, shared.clone(), recycle.take().unwrap(), audio_sink.clone()));
             }
-        }
 
         // Take any newly decoded video frame and upload it to a texture.
         let new_frame = shared.video.lock().unwrap().take();
@@ -329,13 +326,13 @@ fn run() -> Result<i32, String> {
             ffi::SDL_GetWindowSize(window, &mut lw, &mut lh);
             ffi::SDL_GetWindowSizeInPixels(window, &mut pw, &mut ph);
         }
-        logical_size = (lw.max(1), lh.max(1));
-        pixel_size = (pw.max(1) as u32, ph.max(1) as u32);
+        let logical_size = (lw.max(1), lh.max(1));
+        let pixel_size = (pw.max(1) as u32, ph.max(1) as u32);
         input.set_layout(pixel_size, logical_size, video_size);
 
         if video_visible {
-            if redraw {
-                if let (Some(size), false) = (video_size, video_tex.is_null()) {
+            if redraw
+                && let (Some(size), false) = (video_size, video_tex.is_null()) {
                     let (ox, oy, dw, dh) = input::video_rect(pixel_size, size);
                     let dst = ffi::SDL_FRect { x: ox, y: oy, w: dw, h: dh };
                     unsafe {
@@ -346,7 +343,6 @@ fn run() -> Result<i32, String> {
                     }
                     redraw = false;
                 }
-            }
         } else {
             let due = last_loader_draw.is_none_or(|t| t.elapsed() >= Duration::from_millis(33));
             if redraw || due {
@@ -388,6 +384,8 @@ fn run() -> Result<i32, String> {
     }
 
     shared.stop.store(true, Ordering::SeqCst);
+    // Closing should look instant even while adb is being torn down.
+    unsafe { ffi::SDL_HideWindow(window) };
     if let Some(handle) = client_handle.take() {
         let _ = handle.join();
     }

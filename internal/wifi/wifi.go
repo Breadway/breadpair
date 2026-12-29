@@ -13,8 +13,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
@@ -87,7 +85,7 @@ type Config struct {
 	// StationSSID restricts reconnection to one saved network. Empty means
 	// the first saved network that associates.
 	StationSSID string
-	// KeepStation reports whether the station was already connected when the
+	// HadDefaultRoute reports whether the station was already connected when the
 	// session started. The route metric is chosen from it.
 	HadDefaultRoute bool
 	// OnGroup is called as soon as the group is up, so the phone can start
@@ -667,9 +665,8 @@ func waitState(ctx context.Context, iface, want string, d time.Duration) bool {
 	return false
 }
 
-func quote(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
-}
+// wpa_supplicant takes everything between the first and last quote as it is.
+func quote(s string) string { return `"` + s + `"` }
 
 // acquireAsRoot re-runs the dhcp client as root. Port 68 is privileged, and
 // the phone process itself is not.
@@ -705,15 +702,4 @@ func acquireAsRoot(ctx context.Context, iface string) (dhcp4.Lease, error) {
 		return dhcp4.Lease{}, fmt.Errorf("dhcp on %s returned no address: %s", iface, strings.TrimSpace(out))
 	}
 	return lease, nil
-}
-
-// RandomPassphrase is kept for tests and for the case where a group has to be
-// described before wpa_supplicant has assigned one. The live passphrase comes
-// from p2p_get_passphrase.
-func RandomPassphrase() (string, error) {
-	buf := make([]byte, 8)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf)[:13], nil
 }

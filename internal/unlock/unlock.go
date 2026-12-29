@@ -37,6 +37,7 @@ func Save(ctx context.Context, pin string) error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("save the PIN in the keyring: %w %s", err, out)
 	}
+	clearFailure()
 	return nil
 }
 
@@ -56,18 +57,24 @@ func load(ctx context.Context) string {
 // Saved reports whether a PIN is in the keyring.
 func Saved(ctx context.Context) bool { return load(ctx) != "" }
 
-// Phone unlocks the phone and reports whether it did. Without a saved PIN, or
-// if the phone is unlocked already, it does nothing. A PIN that is saved but
-// does not unlock the phone is removed, so it cannot lock the user out.
+// Phone unlocks the phone and reports whether it did. If the phone is unlocked
+// already it does nothing. A saved PIN that fails twice in a row is removed, so
+// it cannot lock the user out.
 func Phone(ctx context.Context, serial string) (bool, error) {
 	pin := load(ctx)
 	if pin == "" {
+		if is, err := locked(ctx, serial); err == nil && is {
+			return false, errors.New("the phone is locked and no PIN is saved; run 'phone pin' to unlock automatically")
+		}
 		return false, nil
 	}
 	if err := Check(pin); err != nil {
 		return false, err
 	}
 	is, err := locked(ctx, serial)
+	if err == nil && !is {
+		clearFailure()
+	}
 	if err != nil || !is {
 		return false, err
 	}
@@ -99,6 +106,7 @@ func Phone(ctx context.Context, serial string) (bool, error) {
 		time.Sleep(100 * time.Millisecond)
 		is, err := locked(ctx, serial)
 		if err == nil && !is {
+			clearFailure()
 			note("unlocked")
 			return true, nil
 		}
@@ -113,11 +121,38 @@ func Phone(ctx context.Context, serial string) (bool, error) {
 		note("could not tell whether the phone unlocked; the PIN was kept")
 		return false, errors.New("could not tell whether the phone unlocked")
 	}
+	// Digits can be lost on a slow lock screen, so one failure proves little.
 	// Trying a wrong PIN on every connection would lock the user out.
+	if !failedBefore() {
+		note("still locked after entering the PIN; it will be tried once more")
+		return false, errors.New("the saved PIN did not unlock the phone; it will be tried once more next time")
+	}
 	Forget(context.Background())
+	clearFailure()
 	note("still locked after entering the PIN; the PIN was removed")
 	return false, errors.New("the saved PIN did not unlock the phone, so it was removed; run 'phone pin' to save it again")
 }
+
+func failurePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local/state/breadpair/pin.failed")
+}
+
+// failedBefore reports whether the last attempt failed too, and records this
+// one. If it cannot be recorded it counts as a second failure.
+func failedBefore() bool {
+	f, err := os.OpenFile(failurePath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return true
+	}
+	f.Close()
+	return false
+}
+
+func clearFailure() { _ = os.Remove(failurePath()) }
 
 // swipeUp goes from the lower half of the lock screen, scaled to its size.
 const swipeUp = `s=$(wm size); s=${s##* }; w=${s%x*}; h=${s#*x}; input swipe $((w/2)) $((h*72/100)) $((w/2)) $((h*22/100)) 200`

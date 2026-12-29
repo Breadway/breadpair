@@ -1,10 +1,8 @@
 //! Software H.264 decoding through FFmpeg, with swscale to RGBA.
 
-use std::{ffi::c_void, ptr};
+use std::ptr;
 
 use crate::{control::VideoSize, ffi};
-
-const EAGAIN: i32 = -11;
 
 pub struct VideoDecoder {
     ctx: *mut ffi::AVCodecContext,
@@ -114,7 +112,7 @@ impl VideoDecoder {
             (*self.packet).flags = if key { ffi::AV_PKT_FLAG_KEY as i32 } else { 0 };
             ret = ffi::avcodec_send_packet(self.ctx, self.packet);
             ffi::av_packet_unref(self.packet);
-            if ret == EAGAIN {
+            if ret == ffi::EAGAIN {
                 // Drain, then retry the packet once.
                 let _ = self.drain(out)?;
                 let mut retry = ffi::av_new_packet(self.packet, data.len() as i32);
@@ -128,7 +126,7 @@ impl VideoDecoder {
                     ret = retry;
                 }
             }
-            if ret < 0 && ret != EAGAIN {
+            if ret < 0 && ret != ffi::EAGAIN {
                 return Err(format!("could not send a video packet: {ret}"));
             }
             let latest = self.drain(out)?;
@@ -140,7 +138,7 @@ impl VideoDecoder {
         let mut latest = None;
         loop {
             let ret = unsafe { ffi::avcodec_receive_frame(self.ctx, self.frame) };
-            if ret == EAGAIN || ret == -541478725 {
+            if ret == ffi::EAGAIN || ret == ffi::EOF {
                 break;
             }
             if ret < 0 {
@@ -228,5 +226,3 @@ impl Drop for VideoDecoder {
     }
 }
 
-#[allow(dead_code)]
-fn _void(_: *mut c_void) {}

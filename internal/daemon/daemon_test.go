@@ -34,3 +34,34 @@ func TestHeldIsBounded(t *testing.T) {
 		t.Fatalf("holding %d", len(d.held))
 	}
 }
+
+func TestReplayAfterReconnect(t *testing.T) {
+	d := &daemon{held: map[string]Message{}, events: make(chan event, 8)}
+	seen := Message{T: "notification", Key: "a", Title: "Sam", Text: "hi"}
+
+	// Just started: what the phone already has is remembered silently.
+	replay := seen
+	replay.Replay = true
+	d.handle(replay)
+	d.handle(Message{T: "notifications-sync", Keys: []string{"a"}})
+	if len(d.events) != 0 || len(d.held) != 1 {
+		t.Fatalf("events %d, held %d", len(d.events), len(d.held))
+	}
+
+	// Reconnected: unchanged is ignored, a missed one is announced, and one
+	// that is gone is removed.
+	d.handle(replay)
+	missed := Message{T: "notification", Key: "b", Title: "Kim", Replay: true}
+	d.handle(missed)
+	d.handle(Message{T: "notifications-sync", Keys: []string{"b"}})
+	var names []string
+	for len(d.events) > 0 {
+		names = append(names, (<-d.events).name)
+	}
+	if len(names) != 2 || names[0] != "notification" || names[1] != "notification.removed" {
+		t.Fatalf("events %v", names)
+	}
+	if _, ok := d.held["a"]; ok {
+		t.Fatal("stale notification is still held")
+	}
+}

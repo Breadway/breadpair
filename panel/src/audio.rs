@@ -6,6 +6,8 @@ use crate::ffi;
 
 const SAMPLE_RATE: i32 = 48000;
 const CHANNELS: i32 = 2;
+// A quarter of a second. More than this queued means playback has fallen behind.
+const MAX_QUEUED: i32 = SAMPLE_RATE * CHANNELS * 2 / 4;
 
 pub struct AudioSink {
     stream: *mut ffi::SDL_AudioStream,
@@ -47,8 +49,8 @@ impl AudioSink {
         }
         unsafe {
             // Drop old audio if playback falls behind, so latency stays low.
-            if ffi::SDL_GetAudioStreamQueued(self.stream) > 8 * 1024 * 1024 {
-                let _ = ffi::SDL_FlushAudioStream(self.stream);
+            if ffi::SDL_GetAudioStreamQueued(self.stream) > MAX_QUEUED {
+                let _ = ffi::SDL_ClearAudioStream(self.stream);
             }
             let _ = ffi::SDL_PutAudioStreamData(self.stream, data.as_ptr() as *const c_void, data.len() as i32);
         }
@@ -67,10 +69,10 @@ fn log_sdl(what: &str) {
     unsafe {
         let p = ffi::SDL_GetError();
         if p.is_null() {
-            eprintln!("audio: {what}");
+            eprintln!("warning: audio: {what}");
         } else {
             let msg = std::ffi::CStr::from_ptr(p).to_string_lossy();
-            eprintln!("audio: {what}: {msg}");
+            eprintln!("warning: audio: {what}: {msg}");
         }
     }
 }
@@ -162,12 +164,12 @@ impl AudioDecoder {
             (*self.packet).pts = 0;
             ret = ffi::avcodec_send_packet(self.ctx, self.packet);
             ffi::av_packet_unref(self.packet);
-            if ret < 0 && ret != -11 {
+            if ret < 0 && ret != ffi::EAGAIN {
                 return Err(format!("could not send an audio packet: {ret}"));
             }
             loop {
                 let r = ffi::avcodec_receive_frame(self.ctx, self.frame);
-                if r == -11 || r == -541478725 {
+                if r == ffi::EAGAIN || r == ffi::EOF {
                     break;
                 }
                 if r < 0 {
@@ -225,10 +227,10 @@ impl AudioDecoder {
             }
             let cap = (samples + 256) * CHANNELS;
             self.out_i16.resize(cap as usize, 0);
-            let mut out_ptr = self.out_i16.as_mut_ptr() as *mut u8;
+            let out_ptr = self.out_i16.as_mut_ptr() as *mut u8;
             let converted = ffi::swr_convert(
                 self.swr,
-                &mut out_ptr,
+                &out_ptr,
                 cap,
                 (*self.frame).extended_data as *const *const u8,
                 samples,

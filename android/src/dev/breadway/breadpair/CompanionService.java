@@ -136,7 +136,9 @@ public class CompanionService extends Service implements LaptopLink.Listener {
     @Override
     public void onLink(boolean up) {
         state(up ? "Connected to the laptop" : "Waiting for the laptop");
-        if (up) battery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)), true);
+        if (!up) return;
+        battery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)), true);
+        Notifications.replay();
     }
 
     @Override

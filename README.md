@@ -14,7 +14,7 @@ phone setup          install, pair and prepare
 
 - **Phone panel**: a full-height strip on the right, on every workspace. It
   opens immediately with a Slint progress screen in the pywal colors, then the
-  same window shows the live `scrcpy` video once the phone is unlocked. Press the
+  same window shows the live screen, with audio, once the phone is unlocked. Press the
   key again, or close the window, to cancel while it is connecting. Other windows move over for
   it and back when it closes. Closing the panel locks the phone if `phone up`
   unlocked it.
@@ -22,6 +22,8 @@ phone setup          install, pair and prepare
   events. A Lua module chooses which apps pop up on the desktop. Tapping a
   popup opens that notification's app on the phone and raises the phone panel.
   Action buttons and reply fields appear where the phone app exposes them.
+  After a Bluetooth drop the phone sends what it is showing, so missed
+  notifications arrive and dismissed ones go away.
 - **Unlock**: with a saved PIN, opening unlocks the phone, and closing locks it.
 - **Bread events and commands**: `bread.phone.*` events and
   `bread.command.phone.*` commands, plus a breadbar widget.
@@ -36,7 +38,7 @@ phone setup          install, pair and prepare
    5745 MHz and 2.4 GHz in that order, so a laptop on 5 GHz Wi-Fi gets a 5 GHz
    link. The phone gets a DHCP lease from the laptop.
 3. `adb` connects over that link, the phone is unlocked if a PIN is saved, and
-   `scrcpy` shows the screen.
+   the panel shows the screen.
 
 The phone keeps its normal internet. The laptop's own Wi-Fi is taken over for
 the session and handed back on `phone down`, rejoining the same network it was
@@ -59,7 +61,7 @@ go build -o phone ./cmd/phone
 phone setup
 ```
 
-`phone setup` installs `~/.local/bin/phone`, the icon, and the user service.
+`phone setup` installs `~/.local/bin/phone` and the user service.
 The Wi-Fi work needs root, so it also uses a root-owned helper at
 `/usr/local/libexec/breadpair-helper`. The helper is a copy of the same binary
 under that name; it accepts only its fixed actions and checks every argument.
@@ -87,9 +89,9 @@ panel/build.sh
 
 This installs `~/.local/lib/breadpair/panel`. When `DISPLAY` is set the panel
 uses X11 through knead's Xwayland: SDL3's Wayland backend currently hangs and
-crashes knead's compositor. The panel keeps the whole scrcpy feature set that
-breadpair needs (video, audio, mouse, keyboard, clipboard, actions), not
-recording, OTG, UHID or camera mirroring.
+crashes knead's compositor. It does video, audio, mouse,
+keyboard, clipboard and the scrcpy shortcuts, but not recording, OTG, UHID or
+camera mirroring. Its log is `~/.local/state/breadpair/panel.log`.
 
 Phone setup, once:
 1. `make -C android && adb install -r android/breadpair-companion.apk`.
@@ -98,9 +100,10 @@ Phone setup, once:
    on its notification listener. `phone setup` does this for you when the phone
    is on USB.
 4. Optional: `phone pin` saves the unlock PIN in the keyring (`phone pin
-   forget` removes it). The PIN is only tried once and removed if it fails.
+   forget` removes it). It is removed if it fails twice in a row.
 
-After the phone restarts, plug it in and run `phone prepare` once. That makes
+The companion starts again by itself after a phone restart or an app update.
+After a phone restart, plug it in and run `phone prepare` once. That makes
 `adb` listen on port 5555 until the next restart. Unknown computers still need
 approval on the phone.
 
@@ -145,8 +148,8 @@ phone prepare        over USB, after each phone restart
   link works but is slower than on ethernet.
 - On a DFS 5 GHz channel (as `NCC` was), the laptop can join the Wi-Fi but
   cannot start a group there; it falls back to another channel.
-- Notifications posted or removed while Bluetooth is disconnected are not
-  synced afterwards.
+- After the laptop service restarts, notifications already on the phone are
+  remembered but not announced again.
 - Ongoing notifications, which normally include incoming calls, and silent ones
   are not sent to the laptop.
 - Wireless debugging does not start by itself after a phone restart.
