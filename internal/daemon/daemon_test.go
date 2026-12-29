@@ -3,8 +3,23 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 )
+
+// The daemon records app names; tests must not write to the user's own list.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "breadpair-test")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("XDG_STATE_HOME", dir)
+	os.Setenv("XDG_CONFIG_HOME", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 func TestNotificationIsOnlyAnEvent(t *testing.T) {
 	d := &daemon{held: map[string]Message{}, events: make(chan event, 8)}
@@ -63,5 +78,12 @@ func TestReplayAfterReconnect(t *testing.T) {
 	}
 	if _, ok := d.held["a"]; ok {
 		t.Fatal("stale notification is still held")
+	}
+}
+
+func TestFirstActionKeepsItsIndex(t *testing.T) {
+	raw, err := json.Marshal(Message{T: "action", Key: "k", Index: 0})
+	if err != nil || !strings.Contains(string(raw), `"index":0`) {
+		t.Fatal(string(raw), err)
 	}
 }

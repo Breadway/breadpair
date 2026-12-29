@@ -1,0 +1,415 @@
+// Colours, font and corners. Knead's own replace these while it runs.
+export global Theme {
+    in-out property <color> bg: #0f0f0f;
+    in-out property <color> fg: #ededed;
+    in-out property <color> accent: #a8a8a8;
+    in-out property <color> on: #0f0f0f;
+    in-out property <color> raise: #1a1a1a;
+    in-out property <color> raise2: #272727;
+    in-out property <color> mute: #949494;
+    in-out property <color> red: #ff8674;
+    in-out property <color> amber: #f0c36a;
+    in-out property <color> green: #8fd694;
+    in-out property <string> font: "Varela Round";
+    in-out property <length> radius-control: 10px;
+    in-out property <length> radius-card: 14px;
+}
+
+export struct Check { level: int, name: string, fix: string }
+export struct Action { index: int, label: string, reply: bool }
+export struct Note { key: string, app: string, title: string, text: string, has-open: bool, actions: [Action] }
+export struct App { package: string, name: string, on: bool }
+
+component Words inherits Text {
+    color: Theme.fg;
+    font-family: Theme.font;
+    font-size: 13.5px;
+    vertical-alignment: center;
+}
+component Muted inherits Words {
+    color: Theme.mute;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 34px;
+    min-width: line.preferred-width + 28px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-control;
+    background: primary ? Theme.accent : touch.has-hover && enabled ? Theme.raise2.mix(Theme.fg, 90%) : Theme.raise2;
+    opacity: enabled ? (primary && touch.has-hover ? 0.85 : 1) : 0.4;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    line := Words {
+        text: root.text;
+        color: root.primary ? Theme.on : Theme.fg;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> secret;
+    callback accepted;
+    height: 34px;
+    min-width: 120px;
+    border-radius: Theme.radius-control;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.raise2;
+    clip: true;
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        color: Theme.fg;
+        font-family: Theme.font;
+        font-size: 13.5px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        accessible-label: root.placeholder;
+        accepted => { root.accepted(); }
+    }
+    if input.text == "": Words {
+        x: 12px;
+        text: root.placeholder;
+        color: Theme.mute;
+    }
+}
+
+component Toggle inherits Rectangle {
+    in-out property <bool> on;
+    in property <string> label;
+    callback flipped(bool);
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: on ? Theme.accent : Theme.raise2;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checked: on;
+    accessible-action-default => { touch.clicked(); }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.on ? Theme.on : Theme.mute;
+        animate x { duration: 120ms; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.on = !root.on;
+            root.flipped(root.on);
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    background: Theme.raise;
+    border-radius: Theme.radius-card;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        @children
+    }
+}
+
+component Dot inherits Rectangle {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+}
+
+// A page scrolls, and keeps to a readable width in a wide window.
+component Page inherits Flickable {
+    in property <string> title;
+    content-height: max(self.height, column.preferred-height);
+    column := VerticalLayout {
+        x: max(0px, (root.width - self.width) / 2);
+        width: min(root.width, 600px);
+        height: root.content-height;
+        padding: 24px;
+        spacing: 12px;
+        alignment: start;
+        Words { text: root.title; font-size: 20px; }
+        @children
+    }
+}
+
+export component PhoneWindow inherits Window {
+    title: "Phone link";
+    icon: @image-url("../../internal/setup/breadpair.svg");
+    preferred-width: 780px;
+    preferred-height: 580px;
+    min-width: 520px;
+    min-height: 360px;
+    background: Theme.bg;
+    default-font-family: Theme.font;
+
+    in-out property <int> page;
+    in property <string> battery: "-";
+    in property <string> state;
+    in property <color> state-colour: Theme.mute;
+    in property <bool> panel-open;
+    in property <bool> busy;
+    in property <string> trouble;
+    in property <[Check]> checks;
+    in property <string> health;
+    in property <[Note]> notes;
+    in property <string> note-trouble;
+    in property <[App]> apps;
+    in property <string> result;
+    // Kept here, so that a refresh does not lose a reply being typed.
+    in-out property <string> replying;
+    in-out property <int> replying-index;
+    in-out property <string> draft;
+
+    callback toggle;
+    callback recheck;
+    callback open(string);
+    callback act(string, int, string);
+    callback dismiss(string);
+    callback set-app(string, bool);
+    callback pair;
+    callback prepare;
+    callback save-pin(string);
+    callback forget-pin;
+
+    HorizontalLayout {
+        Rectangle {
+            width: 180px;
+            background: Theme.raise;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                alignment: start;
+                for name[i] in ["Phone", "Notifications", "Apps", "Setup"]: Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-control;
+                    background: root.page == i || press.has-hover ? Theme.raise2 : transparent;
+                    accessible-role: tab;
+                    accessible-label: name;
+                    accessible-item-selected: root.page == i;
+                    accessible-action-default => { root.page = i; }
+                    Words {
+                        x: 12px;
+                        text: name;
+                    }
+                    press := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.page = i; }
+                    }
+                }
+            }
+        }
+
+        if root.page == 0: Page {
+            title: "Phone";
+            Card {
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Words { text: root.battery; font-size: 40px; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Dot { background: root.state-colour; }
+                            }
+                            Muted { text: root.state; wrap: no-wrap; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: root.busy ? "Working..." : root.panel-open ? "Close phone" : "Open phone";
+                            primary: !root.panel-open;
+                            enabled: !root.busy;
+                            clicked => { root.toggle(); }
+                        }
+                    }
+                }
+                if root.trouble != "": Muted { text: root.trouble; color: Theme.red; }
+            }
+            Card {
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Words { text: "Health"; }
+                        Muted { text: root.health; }
+                    }
+                    Button { text: "Check again"; clicked => { root.recheck(); } }
+                }
+                for check in root.checks: HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        padding-top: 5px;
+                        alignment: start;
+                        Dot { background: check.level == 2 ? Theme.red : Theme.amber; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Words { text: check.name; wrap: word-wrap; }
+                        if check.fix != "": Muted { text: check.fix; }
+                    }
+                }
+            }
+        }
+
+        if root.page == 1: Page {
+            title: "Notifications";
+            if root.notes.length == 0: Muted { text: "Nothing from the phone yet."; }
+            if root.note-trouble != "": Muted { text: root.note-trouble; color: Theme.red; }
+            for note in root.notes: Card {
+                VerticalLayout {
+                    spacing: 4px;
+                    Muted { text: note.app; }
+                    Words { text: note.title; font-size: 15px; wrap: word-wrap; }
+                    if note.text != "": Words { text: note.text; wrap: word-wrap; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if note.has-open: Button { text: "Open"; clicked => { root.open(note.key); } }
+                    for action in note.actions: Button {
+                        text: action.label;
+                        clicked => {
+                            if (action.reply) {
+                                root.draft = "";
+                                root.replying-index = action.index;
+                                root.replying = root.replying == note.key ? "" : note.key;
+                            } else {
+                                root.act(note.key, action.index, "");
+                            }
+                        }
+                    }
+                    Button { text: "Dismiss"; clicked => { root.dismiss(note.key); } }
+                }
+                if root.replying == note.key: HorizontalLayout {
+                    spacing: 8px;
+                    reply := Field {
+                        horizontal-stretch: 1;
+                        placeholder: "Reply";
+                        text <=> root.draft;
+                        accepted => { root.act(note.key, root.replying-index, root.draft); }
+                    }
+                    Button {
+                        text: "Send";
+                        primary: true;
+                        enabled: root.draft != "";
+                        clicked => { root.act(note.key, root.replying-index, root.draft); }
+                    }
+                }
+            }
+        }
+
+        if root.page == 2: Page {
+            title: "Apps";
+            Muted { text: "Notifications from the apps switched on here pop up on the laptop. An app is listed once it has sent one."; }
+            if root.apps.length == 0: Muted { text: "No app has sent a notification yet."; }
+            if root.apps.length > 0: Card {
+                for app in root.apps: HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Words { text: app.name; overflow: elide; }
+                        if app.name != app.package: Muted { text: app.package; wrap: no-wrap; overflow: elide; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            on: app.on;
+                            label: app.name;
+                            flipped(on) => { root.set-app(app.package, on); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.page == 3: Page {
+            title: "Setup";
+            Card {
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Words { text: "Pair the phone"; }
+                        Muted { text: "Once. Plug it in with USB debugging on."; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { text: "Pair"; enabled: !root.busy; clicked => { root.pair(); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Words { text: "After a phone restart"; }
+                        Muted { text: "Plug it in, so it can be reached over the air again."; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { text: "Prepare"; enabled: !root.busy; clicked => { root.prepare(); } }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    spacing: 2px;
+                    Words { text: "Unlock PIN"; }
+                    Muted { text: "With a PIN saved in the keyring, opening the phone unlocks it and closing locks it."; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    pin := Field {
+                        horizontal-stretch: 1;
+                        placeholder: "Phone PIN";
+                        secret: true;
+                        accepted => {
+                            root.save-pin(self.text);
+                            self.text = "";
+                        }
+                    }
+                    Button {
+                        text: "Save";
+                        primary: true;
+                        enabled: pin.text != "";
+                        clicked => {
+                            root.save-pin(pin.text);
+                            pin.text = "";
+                        }
+                    }
+                    Button { text: "Forget"; clicked => { root.forget-pin(); } }
+                }
+            }
+            if root.result != "": Muted { text: root.result; color: Theme.fg; }
+        }
+    }
+}

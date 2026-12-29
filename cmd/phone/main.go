@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -180,6 +181,9 @@ func runDaemon(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := setup.InstallIcon(); err != nil {
+		fmt.Fprintf(os.Stderr, "phone: install the icon: %v\n", err)
+	}
 	key, err := pairing.Key(dir)
 	if err != nil {
 		// A package install enables the service before anything is paired.
@@ -217,8 +221,16 @@ func pin(ctx context.Context, args []string) error {
 		fmt.Println("the PIN is no longer saved")
 		return nil
 	}
+	if len(args) == 1 && args[0] == "stdin" {
+		// The app sends it this way, so that it is never in a process list.
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			return fmt.Errorf("read the PIN: %w", err)
+		}
+		return unlock.Save(ctx, strings.TrimSpace(line))
+	}
 	if len(args) != 0 {
-		return fmt.Errorf("usage: phone pin [forget]")
+		return fmt.Errorf("usage: phone pin [forget|stdin]")
 	}
 	cmd := exec.CommandContext(ctx, "systemd-ask-password", "Phone PIN:")
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr

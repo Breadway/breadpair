@@ -37,5 +37,5 @@ one that went away.
 | `bread.command.phone.status` | `{}` | Emits the current connected and battery events. |
 | `bread.command.phone.toggle` | `{}` | Opens or closes the panel. |
 
-Nothing is shown on the desktop unless a module sends `show`. See
-`examples/phone-notifications.lua`. Only the last 200 notifications can be shown.
+The apps switched on in the Phone app pop up by themselves. A module can show
+any other notification by sending `show`. Only the last 200 notifications can be shown.

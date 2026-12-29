@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: packages
-        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig
+        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig libxkbcommon wayland libglvnd
       - uses: actions/checkout@v4
       - name: test and build
         run: |
@@ -24,16 +24,19 @@ jobs:
           CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o phone ./cmd/phone
           cargo test --release --locked --manifest-path panel/Cargo.toml
           cargo build --release --locked --manifest-path panel/Cargo.toml
+          cargo test --release --locked --manifest-path app/Cargo.toml
+          cargo build --release --locked --manifest-path app/Cargo.toml
       - name: collect the files
         run: |
           mkdir out
           cp phone out/phone-x86_64
           cp panel/target/release/breadpair-panel out/breadpair-panel-x86_64
           strip out/breadpair-panel-x86_64
-          for f in phone-x86_64 breadpair-panel-x86_64; do
+          cp app/target/release/breadpair-app out/breadpair-app-x86_64
+          for f in phone-x86_64 breadpair-panel-x86_64 breadpair-app-x86_64; do
             sha256sum "out/$f" | cut -d' ' -f1 > "out/$f.sha256"
           done
-          cp dist/breadpair.service LICENSE bakery.toml out/
+          cp dist/breadpair.service breadpair.desktop LICENSE bakery.toml out/
       - uses: actions/upload-artifact@v4
         with:
           name: breadpair-dev-binaries
