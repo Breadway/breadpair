@@ -16,6 +16,7 @@ import (
 	"breadway.dev/breadpair/internal/bread"
 	"breadway.dev/breadpair/internal/daemon"
 	"breadway.dev/breadpair/internal/executil"
+	"breadway.dev/breadpair/internal/helper"
 	"breadway.dev/breadpair/internal/nm"
 	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/panel"
@@ -173,7 +174,7 @@ func Up(ctx context.Context, opt Options) (err error) {
 			return err
 		}
 	}
-	ip, _, err := wifi.WaitForLease(ctx, dir, ws.Group.Iface, opt.JoinTimeout)
+	ip, _, err := wifi.WaitForLease(ctx, ws.Group.Iface, opt.JoinTimeout)
 	if err != nil {
 		return err
 	}
@@ -332,7 +333,7 @@ func Down(ctx context.Context, iface string) error {
 	st, err := state.Load(dir)
 	if err != nil {
 		fmt.Println("no session file; checking the interface state")
-		_, _ = executil.Sudo(ctx, "nmcli", "device", "set", iface, "managed", "yes")
+		_, _ = helper.Sudo(ctx, "managed", iface, "yes")
 		return nil
 	}
 	if st.ScrcpyPID > 0 && isScrcpy(st.ScrcpyPID) {

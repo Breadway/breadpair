@@ -14,6 +14,7 @@ import (
 
 	"breadway.dev/breadpair/internal/daemon"
 	"breadway.dev/breadpair/internal/executil"
+	"breadway.dev/breadpair/internal/helper"
 	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/state"
 	"breadway.dev/breadpair/internal/unlock"
@@ -35,14 +36,16 @@ RestartSec=3
 WantedBy=default.target
 `
 
-const die = `# root commands for phone
+const die = `# breadpair root helper
+#
+# The helper checks every action and argument. sudoers allows only this file.
 #
 # Install with:
+#   sudo install -Dm755 %s /usr/local/libexec/breadpair-helper
 #   sudo install -m 440 %s /etc/sudoers.d/breadpair
 #   sudo visudo -cf /etc/sudoers.d/breadpair
 
-%[1]s ALL=(root) NOPASSWD: /usr/bin/wpa_supplicant, /usr/bin/wpa_cli, /usr/bin/ip, /usr/bin/iw, /usr/bin/nmcli, /usr/bin/dnsmasq, /usr/bin/ufw, /usr/bin/find, /usr/bin/cat, /usr/bin/touch, /usr/bin/chown, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/kill, /usr/bin/ss
-%[1]s ALL=(root) NOPASSWD: /usr/local/bin/phone dhcp4 wlan0, %[2]s dhcp4 wlan0
+%s ALL=(root) NOPASSWD: /usr/local/libexec/breadpair-helper
 `
 
 var tools = []struct{ name, pkg string }{
@@ -102,21 +105,26 @@ func Setup(ctx context.Context, adapter string) error {
 	}
 	fmt.Println("installed the background service and icon")
 
-	if _, err := executil.Sudo(ctx, "nmcli", "--version"); err != nil {
-		sudoers := filepath.Join(home, ".config/breadpair/sudoers.d-breadpair")
-		if err := os.MkdirAll(filepath.Dir(sudoers), 0o700); err != nil {
+	if err := helper.Check(ctx); err != nil {
+		configDir := filepath.Join(home, ".config/breadpair")
+		if err := os.MkdirAll(configDir, 0o700); err != nil {
 			return err
 		}
+		staged := filepath.Join(configDir, "breadpair-helper")
+		if err := installFile(self, staged, 0o755); err != nil {
+			return err
+		}
+		sudoers := filepath.Join(configDir, "sudoers.d-breadpair")
 		user := os.Getenv("USER")
 		if user == "" {
 			user = "breadway"
 		}
-		body := fmt.Sprintf(die, bin, user)
+		body := renderSudoers(staged, sudoers, user)
 		if err := os.WriteFile(sudoers, []byte(body), 0o600); err != nil {
 			return err
 		}
-		fmt.Printf("Root commands are not allowed without a password yet. Run:\n  sudo install -m 440 %s /etc/sudoers.d/breadpair\n  sudo visudo -cf /etc/sudoers.d/breadpair\nThen run 'phone setup' again.\n", sudoers)
-		return errors.New("sudoers drop-in is not installed")
+		fmt.Printf("The root helper is not installed or not allowed yet. Run:\n  sudo install -Dm755 %s %s\n  sudo install -m 440 %s /etc/sudoers.d/breadpair\n  sudo visudo -cf /etc/sudoers.d/breadpair\nThen run 'phone setup' again.\n", staged, helper.Path, sudoers)
+		return errors.New("the root helper is not installed")
 	}
 	dir, err := state.Dir()
 	if err != nil {
@@ -147,6 +155,10 @@ func Setup(ctx context.Context, adapter string) error {
 	return nil
 }
 
+func renderSudoers(staged, sudoers, user string) string {
+	return fmt.Sprintf(die, staged, sudoers, user)
+}
+
 // Doctor reports what is missing or broken. It changes nothing.
 func Doctor(ctx context.Context) error {
 	failed := false
@@ -162,11 +174,11 @@ func Doctor(ctx context.Context) error {
 		_, err := exec.LookPath(t.name)
 		pass(err == nil, "found "+t.name, "install "+t.pkg)
 	}
-	if _, err := executil.Sudo(ctx, "nmcli", "--version"); err == nil {
-		fmt.Println("ok    root commands allowed without a password")
+	if err := helper.Check(ctx); err == nil {
+		fmt.Println("ok    root helper installed and allowed without a password")
 	} else {
 		failed = true
-		fmt.Println("FAIL  root commands need a password\n      run 'phone setup' to get the sudoers command")
+		fmt.Println("FAIL  root helper is not installed or not allowed\n      run 'phone setup' for the sudo install commands")
 	}
 	enabled, _ := executil.Run(ctx, "systemctl", "--user", "is-enabled", "breadpair.service")
 	active, _ := executil.Run(ctx, "systemctl", "--user", "is-active", "breadpair.service")
