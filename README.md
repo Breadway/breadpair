@@ -18,8 +18,10 @@ phone setup          install, pair and prepare
   key again, or close the window, to cancel while it is connecting. Other windows move over for
   it and back when it closes. Closing the panel locks the phone if `phone up`
   unlocked it.
+- **Phone app**: status, a health check, recent notifications (reply, open,
+  dismiss), which apps pop up, pairing and the unlock PIN.
 - **Notifications**: phone notifications become `bread.phone.notification`
-  events. A Lua module chooses which apps pop up on the desktop. Tapping a
+  events. The apps you switch on in the Phone app pop up on the desktop. Tapping a
   popup opens that notification's app on the phone and raises the phone panel.
   Action buttons and reply fields appear where the phone app exposes them.
   After a Bluetooth drop the phone sends what it is showing, so missed
@@ -56,7 +58,8 @@ Until the first stable release it is only on the beta track
 (`bakery track set beta`, which applies to every bakery package). After a
 `bakery update`, `phone doctor` says if the root helper needs reinstalling.
 
-This installs `phone`, `breadpair-panel` and the user service. `phone setup`
+This installs `phone`, `breadpair-panel`, the Phone app (`breadpair-app`) and
+the user service. `phone setup`
 then prints the two `sudo` commands for the root helper. The Android companion
 app is not part of the bakery package yet: build it from a checkout (see "Phone
 setup" below).
@@ -105,7 +108,8 @@ cargo fetch --locked --manifest-path panel/Cargo.toml
 panel/build.sh
 ```
 
-This installs `~/.local/bin/breadpair-panel`. When `DISPLAY` is set the panel
+This installs `~/.local/bin/breadpair-panel`. `app/build.sh` does the same for
+the Phone app. It is written in Slint and takes its colours from knead. When `DISPLAY` is set the panel
 uses X11 through knead's Xwayland: SDL3's Wayland backend currently hangs and
 crashes knead's compositor. It does video, audio, mouse,
 keyboard, clipboard and the scrcpy shortcuts, but not recording, OTG, UHID or
@@ -139,9 +143,8 @@ The size is the phone's screen resolution.
 
 ### Bread modules
 
-Copy the examples into `~/.config/bread/modules/` and run `bread reload`:
-`examples/phone-notifications.lua` chooses which apps pop up (edit its package
-list), and `examples/phone-widget.lua` adds the breadbar widget. All events and
+Copy `examples/phone-widget.lua` into `~/.config/bread/modules/` and run
+`bread reload` to add the breadbar widget. All events and
 commands are listed in [EVENTS.md](EVENTS.md).
 
 ## Commands
@@ -195,6 +198,7 @@ internal/state            session file and lock
 internal/bread            events to and commands from breadd
 internal/dhcp4, nm        DHCP client and NetworkManager queries
 internal/executil         running commands, with and without sudo
+app/                      the Phone app (Slint)
 panel/                    Rust scrcpy client, FFmpeg/SDL3 bindings and Slint loader
 android                   companion app, built with aapt2 and d8
 examples/                 bread Lua modules

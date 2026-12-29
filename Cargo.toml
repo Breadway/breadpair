@@ -1,0 +1,8 @@
+# Only states the project's version, which the bakery publisher reads to name
+# dev builds. app/ and panel/ are built on their own, with their own locks.
+[workspace]
+members = []
+exclude = ["app", "panel"]
+
+[workspace.package]
+version = "0.1.0"

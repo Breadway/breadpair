@@ -1,7 +1,8 @@
 name = "breadpair"
 description = "Phone panel, notifications and bread events for a paired Android phone"
-binaries = ["phone", "breadpair-panel"]
-system_deps = ["wpa_supplicant", "dnsmasq", "bluez", "bluez-utils", "networkmanager", "iw", "android-tools", "scrcpy", "sdl3", "ffmpeg", "libsecret", "libnotify", "zenity", "ufw"]
+binaries = ["phone", "breadpair-panel", "breadpair-app"]
+desktop_file = "breadpair.desktop"
+system_deps = ["wpa_supplicant", "dnsmasq", "bluez", "bluez-utils", "networkmanager", "iw", "android-tools", "scrcpy", "sdl3", "ffmpeg", "fontconfig", "libxkbcommon", "wayland", "libglvnd", "libsecret", "libnotify", "zenity", "ufw"]
 bread_deps = ["bread"]
 license_file = "LICENSE"
 

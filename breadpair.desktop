@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone link
+Comment=Your phone's screen and notifications
+Exec=breadpair-app
+Icon=breadpair
+Categories=Utility;
+StartupWMClass=com.breadway.breadpair

@@ -24,6 +24,7 @@ import (
 	"breadway.dev/breadpair/internal/bread"
 	"breadway.dev/breadpair/internal/link"
 	"breadway.dev/breadpair/internal/notify"
+	"breadway.dev/breadpair/internal/settings"
 )
 
 // Message is what crosses the link. T names it; the other fields depend on it.
@@ -42,7 +43,7 @@ type Message struct {
 	Quiet      bool     `json:"quiet,omitempty"`
 	HasOpen    bool     `json:"hasOpen,omitempty"`
 	Actions    []Action `json:"actions,omitempty"`
-	Index      int      `json:"index,omitempty"`
+	Index      int      `json:"index"` // 0 is a real action, so never omitted
 	Reply      string   `json:"reply,omitempty"`
 	// Replay marks a notification the phone sends again after reconnecting.
 	// Keys lists every one it still has.
@@ -63,11 +64,14 @@ type Status struct {
 	Level     int    `json:"level"`
 	Charging  bool   `json:"charging"`
 	Error     string `json:"error,omitempty"`
+	// Notifications is filled when the request asks for them, oldest first.
+	Notifications []Message `json:"notifications,omitempty"`
 }
 
 // Request sends Message to the phone when it is set.
 type Request struct {
 	Message *Message `json:"message,omitempty"`
+	List    bool     `json:"list,omitempty"`
 }
 
 type peer struct {
@@ -95,6 +99,7 @@ type daemon struct {
 	desktop *notify.Desktop
 	advert  chan struct{}
 	events  chan event
+	popups  chan Message
 
 	mu     sync.Mutex
 	peer   *peer
@@ -124,6 +129,7 @@ func Run(ctx context.Context, adapter string, key []byte) error {
 	d := &daemon{
 		ctx: ctx, key: key, held: map[string]Message{},
 		advert: make(chan struct{}, 1), events: make(chan event, 256),
+		popups: make(chan Message, 64),
 	}
 	desktop, err := notify.New(d.notifyAction)
 	if err != nil {
@@ -166,6 +172,7 @@ func Run(ctx context.Context, adapter string, key []byte) error {
 	}
 	go d.serve(l)
 	go d.publish()
+	go d.popup()
 	go bread.Commands(ctx, d.command)
 
 	d.readvertise()
@@ -244,17 +251,38 @@ func (d *daemon) command(verb string, data json.RawMessage) {
 	case d.desktop == nil:
 		err = errors.New("no session bus")
 	default:
-		var actions []notify.Action
-		for _, a := range m.Actions {
-			actions = append(actions, notify.Action{Index: a.Index, Title: a.Title, Reply: a.Reply})
-		}
-		err = d.desktop.Show(m.Key, m.App, m.Title, m.Text, m.Quiet, m.HasOpen, actions)
+		err = d.show(m)
 	}
 	if err != nil {
 		d.emit(verb+".failed", map[string]any{"id": in.ID, "error": err.Error()})
 		return
 	}
 	d.emit(verb+".done", map[string]any{"id": in.ID})
+}
+
+func (d *daemon) show(m Message) error {
+	var actions []notify.Action
+	for _, a := range m.Actions {
+		actions = append(actions, notify.Action{Index: a.Index, Title: a.Title, Reply: a.Reply})
+	}
+	return d.desktop.Show(m.Key, m.App, m.Title, m.Text, m.Quiet, m.HasOpen, actions)
+}
+
+// popup shows the notifications of the apps the user picked, in order.
+func (d *daemon) popup() {
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case m := <-d.popups:
+			if d.desktop == nil || !settings.Popup(m.Package) {
+				continue
+			}
+			if err := d.show(m); err != nil {
+				log.Printf("notification: %v", err)
+			}
+		}
+	}
 }
 
 // notifyAction runs on the session bus goroutine. Work that may take time
@@ -429,10 +457,16 @@ func (d *daemon) handle(m Message) {
 			// only remembered, not announced again.
 			if !d.synced {
 				d.hold(m)
+				settings.Saw(m.Package, m.App)
 				return
 			}
 		}
 		d.hold(m)
+		settings.Saw(m.Package, m.App)
+		select {
+		case d.popups <- m:
+		default:
+		}
 		d.emit("notification", map[string]any{
 			"id": m.Key, "app": m.App, "package": m.Package,
 			"title": m.Title, "text": m.Text, "quiet": m.Quiet,
@@ -553,6 +587,11 @@ func (d *daemon) serve(l net.Listener) {
 			}
 			d.mu.Lock()
 			s := d.status
+			if r.List {
+				for _, key := range d.order {
+					s.Notifications = append(s.Notifications, d.held[key])
+				}
+			}
 			d.mu.Unlock()
 			if sendErr != nil {
 				s.Error = sendErr.Error()
