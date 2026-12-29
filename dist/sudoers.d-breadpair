@@ -1,14 +1,13 @@
-# breadpair needs root for the supplicant, the group interface, DHCP, and the
-# firewall rule. It never asks for a password: phone calls `sudo -n` and fails
-# immediately when this file is missing.
+# breadpair root helper
+#
+# The helper checks every action and argument. sudoers allows only this file.
 #
 # Install with:
+#   sudo install -Dm755 ~/.local/bin/phone /usr/local/libexec/breadpair-helper
 #   sudo install -m 440 dist/sudoers.d-breadpair /etc/sudoers.d/breadpair
 #   sudo visudo -cf /etc/sudoers.d/breadpair
+#
+# The helper is a root-owned copy of the phone binary: when it is invoked as
+# breadpair-helper it accepts only its fixed actions.
 
-breadway ALL=(root) NOPASSWD: /usr/bin/wpa_supplicant, /usr/bin/wpa_cli, /usr/bin/ip, /usr/bin/iw, /usr/bin/nmcli, /usr/bin/dnsmasq, /usr/bin/ufw, /usr/bin/find, /usr/bin/cat, /usr/bin/touch, /usr/bin/chown, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/kill, /usr/bin/ss
-
-# The DHCP helper is the phone binary re-execed as root, because the client
-# port is privileged and NetworkManager already holds it. The argument is
-# fixed so this cannot run arbitrary phone subcommands.
-breadway ALL=(root) NOPASSWD: /usr/local/bin/phone dhcp4 wlan0, /home/breadway/.local/bin/phone dhcp4 wlan0
+breadway ALL=(root) NOPASSWD: /usr/local/libexec/breadpair-helper

@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +25,7 @@ import (
 
 	"breadway.dev/breadpair/internal/dhcp4"
 	"breadway.dev/breadpair/internal/executil"
+	"breadway.dev/breadpair/internal/helper"
 )
 
 const (
@@ -34,8 +34,6 @@ const (
 	ctrlDir    = "/run/breadpair"
 	groupNet   = "192.168.49.0/24"
 	groupIP    = "192.168.49.1/24"
-	dhcpFirst  = "192.168.49.10"
-	dhcpLast   = "192.168.49.50"
 	listenChan = 6
 	stationTry = 8 * time.Second
 	hintTry    = 3 * time.Second
@@ -110,7 +108,7 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 		return nil, err
 	}
 
-	s := &Session{StationIface: cfg.StationIface, ConfPath: filepath.Join(cfg.StateDir, "wpa.conf"), LogPath: filepath.Join(cfg.StateDir, "wpa.log")}
+	s := &Session{StationIface: cfg.StationIface, ConfPath: filepath.Join(ctrlDir, "wpa.conf"), LogPath: filepath.Join(ctrlDir, "wpa.log")}
 	var err error
 	defer func() {
 		if err != nil {
@@ -136,9 +134,6 @@ func Up(ctx context.Context, cfg Config) (*Session, error) {
 		return nil, err
 	}
 
-	if err = writeConf(s.ConfPath); err != nil {
-		return nil, err
-	}
 	if err = startSupplicant(context.WithoutCancel(ctx), s); err != nil {
 		return nil, err
 	}
@@ -214,27 +209,27 @@ func Down(ctx context.Context, s *Session) error {
 	running := isProcess(s.SupplicantPID, "wpa_supplicant")
 
 	if running && s.Group != nil && s.Group.Iface != "" {
-		_, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", "p2p-dev-"+s.StationIface, "p2p_group_remove", s.Group.Iface)
+		_, err := cli(ctx, "p2p-dev-"+s.StationIface, "p2p_group_remove", s.Group.Iface)
 		note(err)
 	}
 	if isProcess(s.DHCPPid, "dnsmasq") {
-		_, _ = executil.Sudo(ctx, "kill", fmt.Sprint(s.DHCPPid))
+		_, _ = helper.Sudo(ctx, "stop-dhcp", fmt.Sprint(s.DHCPPid))
 	}
 	if s.UFWAdded && s.Group != nil {
-		_, _ = executil.Sudo(ctx, "ufw", "delete", "allow", "in", "on", s.Group.Iface)
+		_, _ = helper.Sudo(ctx, "ufw-remove", s.Group.Iface)
 	}
 	if ours && s.Station != nil && s.Station.Created && s.Station.Router != "" {
-		_, _ = executil.Sudo(ctx, "ip", "route", "del", "default", "via", s.Station.Router, "dev", s.StationIface)
+		_, _ = helper.Sudo(ctx, "route-del-default", s.StationIface, s.Station.Router)
 	}
 	if running {
-		_, _ = executil.Sudo(ctx, "kill", fmt.Sprint(s.SupplicantPID))
+		_, _ = helper.Sudo(ctx, "stop-supplicant", fmt.Sprint(s.SupplicantPID))
 		time.Sleep(300 * time.Millisecond)
 	}
 	if ours {
-		_, _ = executil.Sudo(ctx, "ip", "addr", "flush", "dev", s.StationIface)
+		_, _ = helper.Sudo(ctx, "addr-flush", s.StationIface)
 	}
 	if s.OwnedWLAN {
-		if _, err := executil.Sudo(ctx, "nmcli", "device", "set", s.StationIface, "managed", "yes"); err != nil {
+		if _, err := helper.Sudo(ctx, "managed", s.StationIface, "yes"); err != nil {
 			note(fmt.Errorf("hand %s back to NetworkManager: %w", s.StationIface, err))
 		} else if s.Station != nil && s.Station.SSID != "" {
 			// Go back to the same network, not whichever one NetworkManager
@@ -246,7 +241,7 @@ func Down(ctx context.Context, s *Session) error {
 				}
 				time.Sleep(200 * time.Millisecond)
 			}
-			_, err := executil.Sudo(ctx, "nmcli", "--wait", "15", "connection", "up", s.Station.SSID, "ifname", s.StationIface)
+			_, err := helper.Sudo(ctx, "wifi-connect", s.StationIface, s.Station.SSID)
 			if err != nil {
 				note(fmt.Errorf("reconnect %q: %w", s.Station.SSID, err))
 			}
@@ -299,7 +294,7 @@ func isProcess(pid int, name string) bool {
 }
 
 func takeInterface(ctx context.Context, iface string) error {
-	if _, err := executil.Sudo(ctx, "nmcli", "device", "set", iface, "managed", "no"); err != nil {
+	if _, err := helper.Sudo(ctx, "managed", iface, "no"); err != nil {
 		return fmt.Errorf("unmanage %s: %w", iface, err)
 	}
 	// NetworkManager removes the control socket as it lets go. Wait until the
@@ -315,60 +310,17 @@ func takeInterface(ctx context.Context, iface string) error {
 	return fmt.Errorf("%s did not become unmanaged within 5s", iface)
 }
 
-func writeConf(path string) error {
-	body := fmt.Sprintf(`ctrl_interface=DIR=%s GROUP=wheel
-update_config=0
-device_name=breadpair
-device_type=1-0050F204-1
-config_methods=virtual_push_button keypad
-p2p_go_intent=15
-p2p_go_ht40=1
-p2p_go_vht=1
-country=AU
-p2p_listen_reg_class=81
-p2p_listen_channel=%d
-`, ctrlDir, listenChan)
-	return os.WriteFile(path, []byte(body), 0o600)
-}
-
 func startSupplicant(ctx context.Context, s *Session) error {
-	// Sockets left by a crash would be taken for the new group.
-	if _, err := executil.Sudo(ctx, "rm", "-rf", ctrlDir); err != nil {
-		return err
-	}
-	if _, err := executil.Sudo(ctx, "mkdir", "-p", ctrlDir); err != nil {
-		return err
-	}
-	cmd := exec.Command("sudo", "-n", "wpa_supplicant",
-		"-B", "-Dnl80211", "-i", s.StationIface, "-c", s.ConfPath, "-f", s.LogPath, "-t")
-	if err := cmd.Run(); err != nil {
+	out, err := helper.Sudo(ctx, "supplicant-start", s.StationIface)
+	if err != nil {
 		return fmt.Errorf("start wpa_supplicant: %w", err)
 	}
-	// -B daemonises, so the process we started exits. The pid comes from the
-	// control socket once it is answering, which is the daemon itself rather
-	// than a helper that happens to share its command line.
+	if _, err := fmt.Sscanf(strings.TrimSpace(out), "%d", &s.SupplicantPID); err != nil || s.SupplicantPID == 0 {
+		return fmt.Errorf("start wpa_supplicant: no pid returned: %q", strings.TrimSpace(out))
+	}
+	// The control socket answers once the daemon is up.
 	if err := waitCtrl(ctx, s.StationIface); err != nil {
 		return err
-	}
-	// There is no pid query on the control socket. Match the daemon by the
-	// config path, which only our process has on its command line.
-	out, err := executil.Output(ctx, "ps", "-eo", "pid,args")
-	if err != nil {
-		return fmt.Errorf("list processes: %w", err)
-	}
-	for _, line := range strings.Split(out, "\n") {
-		pid, cmd, ok := strings.Cut(strings.TrimSpace(line), " ")
-		fields := strings.Fields(cmd)
-		// Match the daemon's own argv, not any process whose command line
-		// mentions it. The shell that launched `phone` has the config path in
-		// its arguments, and recording that pid kills the wrong thing.
-		if ok && len(fields) > 0 && filepath.Base(fields[0]) == "wpa_supplicant" && strings.Contains(cmd, "-c "+s.ConfPath) {
-			fmt.Sscanf(strings.TrimSpace(pid), "%d", &s.SupplicantPID)
-			break
-		}
-	}
-	if s.SupplicantPID == 0 {
-		return fmt.Errorf("wpa_supplicant is answering but its pid was not found; see %s", s.LogPath)
 	}
 	return nil
 }
@@ -376,7 +328,7 @@ func startSupplicant(ctx context.Context, s *Session) error {
 func waitCtrl(ctx context.Context, iface string) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
-		if _, err := executil.Sudo(ctx, "wpa_cli", "-p", ctrlDir, "-i", iface, "ping"); err == nil {
+		if _, err := cli(ctx, iface, "ping"); err == nil {
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -432,7 +384,7 @@ func addressStation(ctx context.Context, s *Session, cfg Config) (*Station, erro
 		return nil, err
 	}
 	prefix := lease.Prefix()
-	if _, err := executil.Sudo(ctx, "ip", "addr", "replace", fmt.Sprintf("%s/%d", lease.IP, prefix), "dev", s.StationIface); err != nil {
+	if _, err := helper.Sudo(ctx, "addr-set", s.StationIface, fmt.Sprintf("%s/%d", lease.IP, prefix)); err != nil {
 		return nil, fmt.Errorf("assign station address: %w", err)
 	}
 	st := &Station{SSID: cfg.StationSSID, IP: lease.IP.String(), Router: lease.Router.String()}
@@ -444,7 +396,7 @@ func addressStation(ctx context.Context, s *Session, cfg Config) (*Station, erro
 		if !cfg.HadDefaultRoute {
 			metric = "100"
 		}
-		if _, err := executil.Sudo(ctx, "ip", "route", "replace", "default", "via", lease.Router.String(), "dev", s.StationIface, "metric", metric); err == nil {
+		if _, err := helper.Sudo(ctx, "route-set-default", s.StationIface, lease.Router.String(), metric); err == nil {
 			st.Created = true
 			fmt.Sscanf(metric, "%d", &st.Metric)
 		}
@@ -579,57 +531,22 @@ func startGroupOn(ctx context.Context, s *Session, frequency int) (*Group, error
 
 func configureGroup(ctx context.Context, s *Session) error {
 	g := s.Group
-	if _, err := executil.Sudo(ctx, "ip", "addr", "replace", groupIP, "dev", g.Iface); err != nil {
+	if _, err := helper.Sudo(ctx, "addr-set", g.Iface, groupIP); err != nil {
 		return fmt.Errorf("assign %s to %s: %w", groupIP, g.Iface, err)
 	}
-	if _, err := executil.Sudo(ctx, "ip", "link", "set", g.Iface, "up"); err != nil {
+	if _, err := helper.Sudo(ctx, "link-up", g.Iface); err != nil {
 		return err
 	}
-	conf := filepath.Join(filepath.Dir(s.ConfPath), "dnsmasq.conf")
-	body := fmt.Sprintf(`interface=%s
-bind-interfaces
-except-interface=lo
-listen-address=%s
-dhcp-range=%s,%s,255.255.255.0,12h
-dhcp-option=3
-dhcp-option=6
-port=0
-no-resolv
-no-ping
-dhcp-authoritative
-dhcp-rapid-commit
-log-dhcp
-`, g.Iface, "192.168.49.1", dhcpFirst, dhcpLast)
-	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+	out, err := helper.Sudo(ctx, "dhcp-start", g.Iface)
+	if err != nil {
 		return err
 	}
-	runDir := filepath.Dir(s.ConfPath)
-	pidFile := filepath.Join(runDir, "dnsmasq.pid")
-	leaseFile := filepath.Join(runDir, "dnsmasq.leases")
-	logFile := filepath.Join(runDir, "dnsmasq.log")
-	// The phone's address changes with every group, so an old lease would be
-	// taken for this one.
-	if _, err := executil.Sudo(ctx, "rm", "-f", leaseFile); err != nil {
-		return err
-	}
-	// dnsmasq drops to nobody and has to create both files itself.
-	if _, err := executil.Sudo(ctx, "touch", leaseFile, logFile); err != nil {
-		return err
-	}
-	if _, err := executil.Sudo(ctx, "chown", "nobody:nobody", leaseFile, logFile); err != nil {
-		return fmt.Errorf("chown lease file: %w", err)
-	}
-	if _, err := executil.Sudo(ctx, "dnsmasq", "-C", conf,
-		"--dhcp-leasefile="+leaseFile, "--log-facility="+logFile, "--pid-file="+pidFile); err != nil {
-		return fmt.Errorf("start dnsmasq: %w", err)
-	}
-	raw, err := executil.Sudo(ctx, "cat", pidFile)
-	if err == nil {
-		fmt.Sscanf(strings.TrimSpace(raw.Stdout), "%d", &s.DHCPPid)
+	if _, err := fmt.Sscanf(strings.TrimSpace(out), "%d", &s.DHCPPid); err != nil {
+		return fmt.Errorf("start dnsmasq: no pid returned: %q", strings.TrimSpace(out))
 	}
 	// ufw drops the subnet otherwise. The rule is removed on the way down.
 	if executil.Look("ufw") == nil {
-		if _, err := executil.Sudo(ctx, "ufw", "allow", "in", "on", g.Iface, "comment", "breadpair"); err != nil {
+		if _, err := helper.Sudo(ctx, "ufw-allow", g.Iface); err != nil {
 			return fmt.Errorf("open the firewall for %s: %w", g.Iface, err)
 		}
 		s.UFWAdded = true
@@ -638,8 +555,8 @@ log-dhcp
 }
 
 // WaitForLease polls the dnsmasq lease file until a client appears.
-func WaitForLease(ctx context.Context, stateDir, iface string, timeout time.Duration) (net.IP, net.HardwareAddr, error) {
-	path := filepath.Join(stateDir, "dnsmasq.leases")
+func WaitForLease(ctx context.Context, iface string, timeout time.Duration) (net.IP, net.HardwareAddr, error) {
+	path := filepath.Join(ctrlDir, "dnsmasq.leases")
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
@@ -691,27 +608,11 @@ func GroupNet() *net.IPNet {
 }
 
 func savedNetworks(ctx context.Context) ([]SavedNetwork, error) {
-	// The directory is root-only, so the listing goes through sudo too.
-	out, err := executil.Sudo(ctx, "find", "/etc/NetworkManager/system-connections",
-		"-maxdepth", "1", "-name", "*.nmconnection", "-printf", "%p\n")
-	if err != nil {
-		return nil, fmt.Errorf("list saved networks: %w", err)
-	}
-	var files []string
-	for _, line := range strings.Split(out.Stdout, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			files = append(files, line)
-		}
-	}
-	if len(files) == 0 {
-		return nil, nil
-	}
-	// One read for all of them: a sudo per profile adds up.
-	raw, err := executil.Sudo(ctx, append([]string{"cat"}, files...)...)
+	out, err := helper.Sudo(ctx, "nm-profiles")
 	if err != nil {
 		return nil, fmt.Errorf("read saved networks: %w", err)
 	}
-	return parseProfiles(raw.Stdout), nil
+	return parseProfiles(out), nil
 }
 
 // parseProfiles reads concatenated keyfiles. Each has a [connection] section.
@@ -744,14 +645,14 @@ func parseProfiles(all string) []SavedNetwork {
 }
 
 func cli(ctx context.Context, iface string, args ...string) (string, error) {
-	res, err := executil.Sudo(ctx, append([]string{"wpa_cli", "-p", ctrlDir, "-i", iface}, args...)...)
+	out, err := helper.Sudo(ctx, append([]string{"wpa-cli", iface}, args...)...)
 	if err != nil {
-		return res.Stdout, err
+		return out, err
 	}
-	if strings.TrimSpace(res.Stdout) == "FAIL" {
-		return res.Stdout, fmt.Errorf("wpa_cli %s %s returned FAIL", iface, strings.Join(args, " "))
+	if strings.TrimSpace(out) == "FAIL" {
+		return out, fmt.Errorf("wpa_cli %s %s returned FAIL", iface, strings.Join(args, " "))
 	}
-	return res.Stdout, nil
+	return out, nil
 }
 
 func waitState(ctx context.Context, iface, want string, d time.Duration) bool {
@@ -773,16 +674,12 @@ func quote(s string) string {
 // acquireAsRoot re-runs the dhcp client as root. Port 68 is privileged, and
 // the phone process itself is not.
 func acquireAsRoot(ctx context.Context, iface string) (dhcp4.Lease, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return dhcp4.Lease{}, err
-	}
-	out, err := executil.Sudo(ctx, self, "dhcp4", iface)
+	out, err := helper.Sudo(ctx, "dhcp4", iface)
 	if err != nil {
 		return dhcp4.Lease{}, fmt.Errorf("dhcp on %s: %w", iface, err)
 	}
 	var lease dhcp4.Lease
-	for _, line := range strings.Split(out.Stdout, "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
 			continue
@@ -805,33 +702,9 @@ func acquireAsRoot(ctx context.Context, iface string) (dhcp4.Lease, error) {
 		}
 	}
 	if lease.IP == nil {
-		return dhcp4.Lease{}, fmt.Errorf("dhcp on %s returned no address: %s", iface, strings.TrimSpace(out.Stdout))
+		return dhcp4.Lease{}, fmt.Errorf("dhcp on %s returned no address: %s", iface, strings.TrimSpace(out))
 	}
 	return lease, nil
-}
-
-// PrintLease runs the client and prints the lease in the form acquireAsRoot
-// parses. It is the `phone dhcp4` hidden subcommand.
-func PrintLease(ctx context.Context, iface string) error {
-	lease, err := dhcp4.Acquire(ctx, iface)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("ip=%s\n", lease.IP)
-	if lease.Mask != nil {
-		fmt.Printf("mask=%s\n", net.IP(lease.Mask).To4())
-	}
-	if lease.Router != nil {
-		fmt.Printf("router=%s\n", lease.Router)
-	}
-	for _, dns := range lease.DNS {
-		fmt.Printf("dns=%s\n", dns)
-	}
-	if lease.Server != nil {
-		fmt.Printf("server=%s\n", lease.Server)
-	}
-	fmt.Printf("seconds=%d\n", lease.Seconds)
-	return nil
 }
 
 // RandomPassphrase is kept for tests and for the case where a group has to be

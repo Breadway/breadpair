@@ -58,9 +58,21 @@ go build -o phone ./cmd/phone
 phone setup
 ```
 
-`phone setup` installs `~/.local/bin/phone`, the icon, and the user service,
-and prints the one `sudo install` command for `/etc/sudoers.d/breadpair` (from
-`dist/sudoers.d-breadpair`, adjusted to the phone binary path) if needed.
+`phone setup` installs `~/.local/bin/phone`, the icon, and the user service.
+The Wi-Fi work needs root, so it also uses a root-owned helper at
+`/usr/local/libexec/breadpair-helper`. The helper is a copy of the same binary
+under that name; it accepts only its fixed actions and checks every argument.
+Sudoers allows only that helper path and nothing else. On first run `phone
+setup` stages both files and prints the two `sudo install` commands:
+
+```
+sudo install -Dm755 ~/.config/breadpair/breadpair-helper /usr/local/libexec/breadpair-helper
+sudo install -m 440 ~/.config/breadpair/sudoers.d-breadpair /etc/sudoers.d/breadpair
+sudo visudo -cf /etc/sudoers.d/breadpair
+```
+
+Run `phone setup` again after that. `dist/sudoers.d-breadpair` is the same rule
+for package installs.
 
 The panel uses a patched `scrcpy` so the Slint loading screen and the video
 share one window. Build it once from a scrcpy 5.1 source checkout. The source
@@ -145,6 +157,7 @@ internal/daemon           Bluetooth link, bread events and commands, desktop sho
 internal/notify           org.freedesktop.Notifications mapping
 internal/session          up/down, scrcpy, Wi-Fi restore
 internal/wifi             wpa_supplicant, Wi-Fi Direct group, firewall
+internal/helper           root helper actions and argument checks
 internal/ble              BlueZ GATT peripheral and advertisement
 internal/link             encrypted messages (AES-GCM, shared with Link.java)
 internal/unlock           PIN unlock through the lock screen

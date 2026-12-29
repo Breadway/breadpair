@@ -9,21 +9,29 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"breadway.dev/breadpair/internal/daemon"
+	"breadway.dev/breadpair/internal/helper"
 	"breadway.dev/breadpair/internal/pairing"
 	"breadway.dev/breadpair/internal/session"
 	"breadway.dev/breadpair/internal/setup"
 	"breadway.dev/breadpair/internal/state"
 	"breadway.dev/breadpair/internal/unlock"
-	"breadway.dev/breadpair/internal/wifi"
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "breadpair-helper" {
+		if err := helper.Main(os.Args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "breadpair-helper: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -78,14 +86,6 @@ func main() {
 			break
 		}
 		err = session.Watch(context.Background(), pid)
-	case "dhcp4":
-		// Hidden: `phone dhcp4 <iface>` is re-execed as root by the station
-		// setup, because the DHCP client port is privileged.
-		if len(os.Args) != 3 {
-			err = fmt.Errorf("usage: phone dhcp4 <iface>")
-			break
-		}
-		err = wifi.PrintLease(ctx, os.Args[2])
 	case "-h", "--help", "help":
 		usage()
 	default:
