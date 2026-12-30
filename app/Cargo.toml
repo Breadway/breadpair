@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# Tells breadd about a panic, for breadbug.
+bread-shared = { git = "https://git.breadway.dev/Breadway/bread", tag = "v0.8.0" }
+bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
 slint = { version = "1.19", default-features = false, features = ["accessibility", "compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
