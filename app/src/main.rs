@@ -255,7 +255,20 @@ fn connect(window: &PhoneWindow) {
     ));
 }
 
+/// Let breadd know of a panic, so that the user can report it. The message stays
+/// out of it, since it can quote what the user has open.
+fn report_panics() {
+    use bread_utils::bug::panic::{Config, configure};
+    configure(Config {
+        app: "pair".into(),
+        version: Some(env!("CARGO_PKG_VERSION").into()),
+        socket: bread_shared::resolve_socket_path(),
+        include_message: false,
+    });
+}
+
 fn main() -> Result<(), slint::PlatformError> {
+    report_panics();
     let window = PhoneWindow::new()?;
     slint::set_xdg_app_id("com.breadway.breadpair")?;
     if let Ok(page) = std::env::var("BREADPAIR_APP_PAGE") {
