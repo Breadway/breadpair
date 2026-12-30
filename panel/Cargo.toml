@@ -15,4 +15,7 @@ slint-build = "=1.18.1"
 bindgen = "=0.72.1"
 
 [profile.release]
+# For the names and lines in crash reports. The workflows keep a copy for the
+# symbol store and strip what is shipped.
+debug = "line-tables-only"
 opt-level = 2

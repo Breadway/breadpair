@@ -28,10 +28,13 @@ jobs:
       - name: collect the files
         run: |
           mkdir out
+          cp panel/target/release/breadpair-panel out/breadpair-panel.unstripped
+          cp app/target/release/breadpair-app out/breadpair-app.unstripped
           cp phone out/phone-x86_64
           cp panel/target/release/breadpair-panel out/breadpair-panel-x86_64
           strip out/breadpair-panel-x86_64
           cp app/target/release/breadpair-app out/breadpair-app-x86_64
+          strip out/breadpair-app-x86_64
           for f in phone-x86_64 breadpair-panel-x86_64 breadpair-app-x86_64; do
             sha256sum "out/$f" | cut -d' ' -f1 > "out/$f.sha256"
           done

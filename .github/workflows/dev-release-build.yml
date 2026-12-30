@@ -28,15 +28,21 @@ jobs:
           cargo build --release --locked --manifest-path app/Cargo.toml
       - name: collect the files
         run: |
-          mkdir out
+          mkdir out symbols
+          cp panel/target/release/breadpair-panel app/target/release/breadpair-app symbols/
           cp phone out/phone-x86_64
           cp panel/target/release/breadpair-panel out/breadpair-panel-x86_64
           strip out/breadpair-panel-x86_64
           cp app/target/release/breadpair-app out/breadpair-app-x86_64
+          strip out/breadpair-app-x86_64
           for f in phone-x86_64 breadpair-panel-x86_64 breadpair-app-x86_64; do
             sha256sum "out/$f" | cut -d' ' -f1 > "out/$f.sha256"
           done
           cp dist/breadpair.service breadpair.desktop LICENSE bakery.toml out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: breadpair-dev-symbols
+          path: symbols/
       - uses: actions/upload-artifact@v4
         with:
           name: breadpair-dev-binaries
