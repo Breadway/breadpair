@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: packages
-        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig libxkbcommon wayland libglvnd
+        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig libxkbcommon wayland libglvnd cargo-about python
       - uses: actions/checkout@v4
       - name: test and build
         run: |
@@ -26,6 +26,9 @@ jobs:
           cargo build --release --locked --manifest-path panel/Cargo.toml
           cargo test --release --locked --manifest-path app/Cargo.toml
           cargo build --release --locked --manifest-path app/Cargo.toml
+      - name: generate third-party notices
+        run: bash scripts/generate-notices.sh
+
       - name: collect the files
         run: |
           mkdir out symbols
@@ -39,6 +42,7 @@ jobs:
             sha256sum "out/$f" | cut -d' ' -f1 > "out/$f.sha256"
           done
           cp dist/breadpair.service breadpair.desktop LICENSE bakery.toml out/
+          cp "THIRD_PARTY_NOTICES.txt" out/
       - uses: actions/upload-artifact@v4
         with:
           name: breadpair-dev-symbols

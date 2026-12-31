@@ -204,3 +204,11 @@ android                   companion app, built with aapt2 and d8
 examples/                 bread Lua modules
 dist/                     user service and sudoers drop-in
 ```
+
+## License
+
+The source code in this repository is licensed under the MIT License; see
+[LICENSE](LICENSE).
+
+Third-party components and their licences are listed in
+[THIRD_PARTY.md](THIRD_PARTY.md).

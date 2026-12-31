@@ -272,7 +272,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let window = PhoneWindow::new()?;
     slint::set_xdg_app_id("com.breadway.breadpair")?;
     if let Ok(page) = std::env::var("BREADPAIR_APP_PAGE") {
-        let pages = ["phone", "notifications", "apps", "setup"];
+        let pages = ["phone", "notifications", "apps", "setup", "about"];
         if let Some(n) = pages.iter().position(|p| *p == page) {
             window.set_page(n as i32);
         }

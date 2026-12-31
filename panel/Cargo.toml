@@ -12,6 +12,8 @@ path = "src/main.rs"
 bread-shared = { git = "https://git.breadway.dev/Breadway/bread", tag = "v0.8.0" }
 bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
 slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "std", "renderer-software", "software-renderer-systemfonts", "software-renderer-path"] }
+# AboutSlint embeds the Slint logo as SVG and needs the image decoders.
+i-slint-core = { version = "=1.18.1", default-features = false, features = ["image-decoders"] }
 
 [build-dependencies]
 slint-build = "=1.18.1"
