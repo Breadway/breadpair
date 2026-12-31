@@ -1,3 +1,4 @@
+import { AboutSlint } from "std-widgets.slint";
 export component Loading inherits Window {
     in property <string> status: "Starting";
     in property <string> error;
@@ -119,6 +120,13 @@ export component Loading inherits Window {
                 vertical-alignment: center;
             }
         }
+    }
+
+    AboutSlint {
+        x: (root.width - 220px) / 2;
+        y: root.height - 154px;
+        width: 220px;
+        height: 104px;
     }
 
     Text {

@@ -389,6 +389,7 @@ dependencies = [
  "bindgen",
  "bread-shared",
  "bread-utils",
+ "i-slint-core",
  "slint",
  "slint-build",
 ]
