@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bread-ui = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "bread-ui-v0.1.0" }
+bread-ui = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "bread-ui-v0.2.0" }
 # Tells breadd about a panic, for breadbug.
 bread-shared = { git = "https://git.breadway.dev/Breadway/bread", tag = "v0.8.0" }
 bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
