@@ -552,6 +552,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bread-ui"
+version = "0.1.0"
+source = "git+https://git.breadway.dev/Breadway/bread-ecosystem?tag=bread-ui-v0.1.0#a612dcb105459a066f90b1e71c43df16cd88744f"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "bread-utils"
 version = "0.8.2"
 source = "git+https://git.breadway.dev/Breadway/bread-ecosystem?tag=v0.8.2#bdde47a55d1bb279fbdd99fd2b7e34fd49dffd73"
@@ -570,6 +578,7 @@ name = "breadpair-app"
 version = "0.1.0"
 dependencies = [
  "bread-shared",
+ "bread-ui",
  "bread-utils",
  "serde",
  "serde_json",

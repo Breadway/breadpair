@@ -277,7 +277,7 @@ fn main() -> Result<(), slint::PlatformError> {
             window.set_page(n as i32);
         }
     }
-    look::follow(&window);
+    let _look = look::follow(&window);
     connect(&window);
 
     let shown = Rc::new(RefCell::new(Shown::default()));
