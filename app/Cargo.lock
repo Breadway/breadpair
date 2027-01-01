@@ -553,8 +553,8 @@ dependencies = [
 
 [[package]]
 name = "bread-ui"
-version = "0.4.0"
-source = "git+https://git.breadway.dev/Breadway/bread-ecosystem?tag=bread-ui-v0.4.0#eb2a7fefc4e2446f4e01f646c56700510d9b3e10"
+version = "0.5.0"
+source = "git+https://git.breadway.dev/Breadway/bread-ecosystem?tag=bread-ui-v0.5.0#e6f9e2319e555675be6ae1d0dcc21632d91d7a43"
 dependencies = [
  "serde_json",
 ]

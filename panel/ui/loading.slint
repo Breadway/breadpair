@@ -4,12 +4,12 @@ export component Loading inherits Window {
     in property <string> error;
     in property <int> step: 0;
     in property <float> time;
-    in property <color> bg: #0b1114;
-    in property <color> fg: #e9eff2;
-    in property <color> accent: #6ab8e7;
+    in property <color> bg;
+    in property <color> fg;
+    in property <color> accent;
 
     property <bool> failed: root.error != "";
-    property <color> tint: root.failed ? #e5746a : root.accent;
+    property <color> tint: root.failed ? root.accent.mix(root.bg, 0.35) : root.accent;
     property <color> muted: root.bg.mix(root.fg, 0.32);
     property <color> line: root.bg.mix(root.fg, 0.86);
     property <[string]> steps: ["Find your phone", "Start the direct link", "Phone joins", "Open the screen"];
