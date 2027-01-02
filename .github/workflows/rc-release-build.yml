@@ -1,53 +1,21 @@
 name: beta release build
 
-# The publisher on the build host puts the result on dl.breadway.dev.
 on:
   push:
     tags: ['v*-rc.*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Beta version for a manual run (X.Y.Z-rc.N)"
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
+  packages: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    container: archlinux:latest
-    timeout-minutes: 30
-    steps:
-      - name: packages
-        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig libxkbcommon wayland libglvnd cargo-about python
-      - uses: actions/checkout@v4
-      - name: test and build
-        run: |
-          go test -buildvcs=false ./...
-          CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o phone ./cmd/phone
-          cargo test --release --locked --manifest-path panel/Cargo.toml
-          cargo build --release --locked --manifest-path panel/Cargo.toml
-          cargo test --release --locked --manifest-path app/Cargo.toml
-          cargo build --release --locked --manifest-path app/Cargo.toml
-      - name: generate third-party notices
-        run: bash scripts/generate-notices.sh
-
-      - name: collect the files
-        run: |
-          mkdir out symbols
-          cp panel/target/release/breadpair-panel app/target/release/breadpair-app symbols/
-          cp phone out/phone-x86_64
-          cp panel/target/release/breadpair-panel out/breadpair-panel-x86_64
-          strip out/breadpair-panel-x86_64
-          cp app/target/release/breadpair-app out/breadpair-app-x86_64
-          strip out/breadpair-app-x86_64
-          for f in phone-x86_64 breadpair-panel-x86_64 breadpair-app-x86_64; do
-            sha256sum "out/$f" | cut -d' ' -f1 > "out/$f.sha256"
-          done
-          cp dist/breadpair.service breadpair.desktop LICENSE bakery.toml out/
-          cp "THIRD_PARTY_NOTICES.txt" out/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: breadpair-symbols
-          path: symbols/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: breadpair-binaries
-          path: out/
+  release:
+    uses: Breadway/ci/.github/workflows/release.yml@v5
+    with:
+      track: beta
+      version: ${{ inputs.version }}

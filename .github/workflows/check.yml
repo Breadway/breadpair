@@ -2,38 +2,19 @@ name: check
 
 on:
   pull_request:
-    branches: ['main']
+    branches: [main]
   push:
-    branches: ['main', 'feature/**', 'fix/**']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    # The panel needs SDL3 and a current FFmpeg, which Ubuntu does not ship.
-    container: archlinux:latest
-    timeout-minutes: 30
-    steps:
-      - name: packages
-        run: pacman -Syu --noconfirm --needed git go rust clang pkgconf sdl3 ffmpeg fontconfig libxkbcommon wayland libglvnd
-      - uses: actions/checkout@v4
-      - name: go
-        run: |
-          test -z "$(gofmt -l cmd internal)"
-          go vet ./...
-          go test -buildvcs=false ./...
-      - name: panel
-        working-directory: panel
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-      - name: app
-        working-directory: app
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+    uses: Breadway/ci/.github/workflows/check.yml@v5
